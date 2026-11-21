@@ -18,7 +18,7 @@ to use this repository.
 | MVT                    | Decoder, source-layer namespaces, exact large IDs, fragments, unload/reload, overzoom and attribution; vector-tile tests, `demo/mvt.html`                                                                                                                                                                  |
 | Interaction            | Pan, zoom, hover/click/drag, pinch, keyboard, selection, bubbling; dragging comes from a layer opt-in or a per-feature override, so a draggable marker and a plain one share one layer; `demo/interaction.html` and real-input E2E scenarios                                                               |
 | Picking                | Shape-aware GPU queries, revision/generation checks, measured blocking/async readback; `demo/pick.html`                                                                                                                                                                                                    |
-| Text and fonts         | Labels, multi-line text, collisions, rotation, atlas eviction, font loading/fallback, platform shaping, bidi; `demo/labels.html`, `demo/fonts.html`                                                                                                                                                        |
+| Text and fonts         | Labels, multi-line text, optional word wrapping, collisions, rotation, atlas eviction, font loading/fallback, platform shaping, bidi; `demo/labels.html`, `demo/fonts.html`                                                                                                                                |
 | Media                  | Sprites, anchor rotation, tinting, image/video bounds with placement rotation, runtime image/video URL changes, partial uploads and cleanup; `demo/icons.html`, `demo/media.html`                                                                                                                          |
 | HTML UI                | Optional controls (including labelled layer rows and a typed locate button), a multi-map switcher, scale, attribution, geolocation, feature detail and bounded accessible lists; `test/ui/`, `test/scene/map-switcher.test.ts`, `demo/ui.html`, `demo/detail.html`                                         |
 | Markers                | Leaflet-style `addMarker`/`addMarkers` GPU pins with hover/permanent tooltips, one click popup with auto-pan, custom icons/tint, per-marker overrides and opt-in per-pin dragging; `demo/markers.html`                                                                                                     |
@@ -412,6 +412,14 @@ neutral, blue and red crosshair icons with the located marker at its new screen
 position. The locator only moves the view; it does not invent a DOM pin, so an
 application can add its own marker from `map.locate()` when it needs one.
 
+The label-wrapping addition passes **372 unit tests**, all build/type and
+distribution checks, and the `battery:labels` battery on WebGL 1, WebGPU and
+forced basic WebGL 1. The battery gained a ninth check: `WRAP WRAP WRAP` rendered
+with `maxWidthPx: 54` produced three 38 px ink bands at the 19 px line step, the
+block stayed centred on the anchor, every band picked its own label, and
+`layerLabels()` still reported the original text with the declared width. The
+complete browser suite was not rerun for this addition.
+
 The recorded browser environment was headless Chromium on an Apple M5 Pro,
 using ANGLE Metal for WebGL and `apple metal-3` for WebGPU. Pixel comparisons
 against decoded source bitmaps and between backends found zero differences at
@@ -487,9 +495,11 @@ Canvas setup is still faster at 282 ms. One-second warm-pan outliers persist.
   not a fully binary scene, and retained data has a working-set cost.
 - **Text:** platform Canvas2D supplies shaping and metrics; no custom font
   parser or GSUB/GPOS shaper. Labels split on `\n` into a vertically centred
-  multi-line block with a fixed line height; there is no automatic wrapping.
-  Collision uses the block's bounding box without a halo margin, and labels do
-  not promise identical pixels across browsers/OSes.
+  multi-line block with a fixed line height. A layer style can set `maxWidthPx`
+  to wrap every label at word boundaries to that CSS-pixel width; a token wider
+  than the limit breaks between characters, and omitting the option keeps the
+  typed lines. Collision uses the block's bounding box without a halo margin,
+  and labels do not promise identical pixels across browsers/OSes.
 - **Media:** overlays are placed into axis-aligned bounds; `rotate` turns a
   placement clockwise about its centre, without skew or color filters. Opacity
   is supported; custom blending modes are not. Image and video URLs can change

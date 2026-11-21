@@ -86,6 +86,12 @@ export interface LabelsLayerStyle {
   readonly text?: ExpressionInput<string | number | null>;
   /** Font size in CSS px (DPR-independent); default 12. */
   readonly sizePx?: ExpressionInput<number>;
+  /**
+   * Wrap each line at word boundaries to at most this width in CSS px; a token
+   * wider than the limit breaks between characters. `\n` still forces a line,
+   * and a non-positive value disables wrapping. Unset keeps every line as typed.
+   */
+  readonly maxWidthPx?: number;
   readonly color?: ExpressionInput<ColorValue>;
   readonly fontFamily?: string;
   /**

@@ -87,7 +87,9 @@ The current public construction, object lifetime and migration contract is in
 - Zoom visibility is inclusive: `[minZoom, maxZoom]`.
 - Labels read an expression (default `properties.name`); empty or missing text
   is skipped. `\n` splits the text into a vertically centred multi-line block
-  with a fixed line height (no automatic wrapping). Their anchor is the feature
+  with a fixed line height. `maxWidthPx` wraps each line at word boundaries to
+  that CSS-pixel width; an overlong token breaks between code points, and an
+  absent or non-positive width keeps the typed lines. Their anchor is the feature
   center plus `offsetPx`.
 - Label collision uses bounding boxes: higher `priority` wins, with stable slot
   order for ties. Atlas pages use LRU eviction and can be reconstructed (limit 256).

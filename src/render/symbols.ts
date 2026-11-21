@@ -8,6 +8,7 @@ import type {
 } from './frame-plan.ts';
 import { CollisionGrid } from './collision-grid.ts';
 import { QUAD_UVS, quadBounds, quadVertices } from './quad.ts';
+import { wrapTextLines } from './text-wrap.ts';
 
 export interface AtlasPage {
   readonly canvas: HTMLCanvasElement;
@@ -158,6 +159,7 @@ export class Symbols {
       'text',
       label.text,
       label.sizePx,
+      label.maxWidthPx ?? null,
       label.fontFamily,
       label.direction,
       signature,
@@ -167,7 +169,7 @@ export class Symbols {
     if (cached) return cached;
     const deviceSize = Math.max(1, label.sizePx * this.dpr),
       font = `${deviceSize}px ${label.fontFamily}`;
-    const lines = label.text.split(/\r?\n/);
+    const explicitLines = label.text.split(/\r?\n/);
     const lineHeight = Math.max(1, Math.ceil(deviceSize * 1.35));
     const canvas = document.createElement('canvas');
     if (label.direction === 'auto') canvas.dir = 'auto';
@@ -178,6 +180,16 @@ export class Symbols {
       label.direction === 'rtl' ? 'rtl' : label.direction === 'auto' ? 'inherit' : 'ltr';
     context.textAlign = 'left';
     context.fontKerning = 'normal';
+    // The atlas measures and draws with the same font, so wrapping uses the
+    // exact widths the rasterizer will produce (TEXT-10).
+    const lines =
+      label.maxWidthPx === undefined
+        ? explicitLines
+        : wrapTextLines(
+            explicitLines,
+            label.maxWidthPx * this.dpr,
+            (value) => context.measureText(value).width,
+          );
     const lineWidths = lines.map((line) => Math.ceil(context.measureText(line).width));
     const padding = Math.ceil(2 * this.dpr);
     let width = 1;

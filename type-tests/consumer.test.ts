@@ -76,6 +76,15 @@ export async function consumerContracts(container: HTMLElement): Promise<void> {
   // @ts-expect-error rotation is a number of degrees, not a string (MEDIA-07)
   overlay.update({ rotate: '30' });
 
+  // TEXT-10: label styles expose the CSS-pixel wrap width on the published
+  // declarations and reject a unit-bearing string.
+  const wrapped = map.addLabels(stations, {
+    style: { text: expr.field('name'), sizePx: 13, maxWidthPx: 120 },
+  });
+  void wrapped;
+  // @ts-expect-error maxWidthPx is a number of CSS pixels (TEXT-10)
+  map.addLabels(stations, { style: { maxWidthPx: '120px' } });
+
   // MARKER-01: markers take a position, icon/appearance options and
   // tooltip/popup content, and expose the Leaflet-style handle methods.
   const marker = map.addMarker({

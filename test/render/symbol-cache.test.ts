@@ -151,6 +151,55 @@ test('multi-line text stays one placement and is a layout change, not an appeara
   scene.destroy();
 });
 
+test('TEXT-10: maxWidthPx is a layout property and reaches the glyph atlas', () => {
+  const { scene, source, layer } = fixture();
+  source.features.update('a', { properties: { name: 'A LONG LABEL' } });
+  layer.style = {
+    text: expr.field('name'),
+    maxWidthPx: 80,
+  } as unknown as typeof layer.style;
+  layer.touch();
+  scene.publishStateChange(true);
+  const first = labels(buildFramePlan(scene, options));
+  assert.equal(first.labels.find((label) => label.feature.id === 'a')?.maxWidthPx, 80);
+
+  // A color-only override keeps the wrapped layout array identity.
+  layer.setOverride('a', { color: '#dd2266' });
+  scene.publishStateChange(true);
+  const colour = labels(buildFramePlan(scene, options));
+  assert.equal(colour.labels, first.labels);
+
+  // A different wrap width is a layout change, not an appearance patch.
+  layer.style = {
+    text: expr.field('name'),
+    maxWidthPx: 40,
+  } as unknown as typeof layer.style;
+  layer.touch();
+  scene.publishStateChange(true);
+  const narrower = labels(buildFramePlan(scene, options));
+  assert.notEqual(narrower.labels, first.labels);
+  assert.equal(narrower.labels.find((label) => label.feature.id === 'a')?.maxWidthPx, 40);
+  scene.destroy();
+});
+
+test('TEXT-10: a non-positive maxWidthPx leaves the explicit lines unwrapped', () => {
+  const { scene, source, layer } = fixture();
+  source.features.update('a', { properties: { name: 'TOP\nBOTTOM' } });
+  layer.style = {
+    text: expr.field('name'),
+    maxWidthPx: 0,
+  } as unknown as typeof layer.style;
+  layer.touch();
+  scene.publishStateChange(true);
+  const placement = labels(buildFramePlan(scene, options)).labels.find(
+    (label) => label.feature.id === 'a',
+  );
+  assert.ok(placement);
+  assert.equal(placement.text, 'TOP\nBOTTOM');
+  assert.equal(placement.maxWidthPx, undefined);
+  scene.destroy();
+});
+
 test('sprites default to an identity tint; layer and override tints resolve to RGBA values', () => {
   const plain = spriteFixture();
   const untinted = sprites(buildFramePlan(plain.scene, options));

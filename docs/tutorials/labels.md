@@ -20,8 +20,9 @@ Loading or failed icons use the point shape fallback rather than disappearing.
 
 ## Live example
 
-Drag a pin, toggle labels or rename a place. The example embeds its SVG and uses
-system fonts, without an asset download.
+Drag a pin, toggle labels or rename a place. The long Czech name wraps at the
+layer's `maxWidthPx`. The example embeds its SVG and uses system fonts, without
+an asset download.
 
 <!-- example -->
 
@@ -29,5 +30,8 @@ system fonts, without an asset download.
 
 Higher-priority labels win collisions. Text is shaped by the platform, so pixels
 can differ across operating systems. `\n` splits a label into a multi-line block
-with a fixed line height. `assets.addFont()` adds
-a named font; labels use fallback while it loads. See [images and labels](../rendering.md#images-and-labels).
+with a fixed line height. Set `maxWidthPx` to wrap each line at word boundaries:
+a long name then uses several lines without changing the feature data, while a
+token wider than the limit breaks between characters. `assets.addFont()` adds a
+named font; labels use fallback while it loads. See
+[images and labels](../rendering.md#images-and-labels).

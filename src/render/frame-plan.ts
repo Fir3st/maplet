@@ -133,6 +133,11 @@ export interface LabelPlacement {
   readonly text: string;
   readonly sizePx: number;
   readonly fontFamily: string;
+  /**
+   * Wrap each line at word boundaries to this width in CSS px (TEXT-10);
+   * absent keeps the explicit line breaks only.
+   */
+  readonly maxWidthPx?: number;
   /** Base direction for bidi layout in the glyph atlas (TEXT-04). */
   readonly direction: 'ltr' | 'rtl' | 'auto';
   readonly color: Rgba;
@@ -696,7 +701,8 @@ function sameSymbolLayout(
       a.text === b.text &&
       a.fontFamily === b.fontFamily &&
       a.direction === b.direction &&
-      a.collision === b.collision
+      a.collision === b.collision &&
+      a.maxWidthPx === b.maxWidthPx
     );
   return 'assetId' in a && 'assetId' in b && a.assetId === b.assetId;
 }
@@ -1017,6 +1023,10 @@ function collectLabels(
   records?: readonly SlotRecord[],
 ): LabelPlacement[] | null {
   const style = layer.style as LabelsLayerStyle;
+  const maxWidthPx =
+    style.maxWidthPx !== undefined && Number.isFinite(style.maxWidthPx) && style.maxWidthPx > 0
+      ? style.maxWidthPx
+      : undefined;
   const filter = compileFilter(layer.filter);
   const zoomRange = { min: style.minZoom ?? 0, max: style.maxZoom ?? 24 };
   const ctx: LayerContext = { scene, layer, source, zoom: scene.attachedView.zoom };
@@ -1083,6 +1093,7 @@ function collectLabels(
       feature: passed.ref,
       text,
       sizePx,
+      ...(maxWidthPx === undefined ? {} : { maxWidthPx }),
       fontFamily: style.fontFamily ?? DEFAULT_LABEL_FONT,
       direction: style.direction ?? 'ltr',
       color: [color[0], color[1], color[2], color[3] * opacity],

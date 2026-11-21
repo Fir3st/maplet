@@ -56,6 +56,11 @@ await source.features.replace([
     geometry: { type: 'point', position: { lat: 50.012, lng: 14.0 } },
     properties: { name: 'WIDE-LINE-ONE\nNARROW' },
   },
+  {
+    id: 'wrap',
+    geometry: { type: 'point', position: { lat: 50.045, lng: 13.99 } },
+    properties: { name: 'WRAP WRAP WRAP' },
+  },
 ]);
 map.addLayer({
   id: 'labels',
@@ -91,6 +96,13 @@ map.addLayer({
   source,
   filter: { id: 'multi' },
   style: { text: expr.field('name'), sizePx: 14 },
+});
+map.addLayer({
+  id: 'wrapped',
+  type: 'labels',
+  source,
+  filter: { id: 'wrap' },
+  style: { text: expr.field('name'), sizePx: 14, maxWidthPx: 54 },
 });
 
 const element = document.getElementById('map');
@@ -372,6 +384,67 @@ await check('TEXT-09 multi-line text keeps line order, spacing and the anchor ce
       !gapHits &&
       !aboveHits,
     detail: { bands, widths, gap, lineGap, centre, picks, gapHits, aboveHits, text: plan?.text },
+  };
+});
+
+await check('TEXT-10 maxWidthPx wraps the ink and keeps the original text', async () => {
+  const anchor = map.positionToScreen({ lat: 50.045, lng: 13.99 });
+  const inked = async (dx, dy) => {
+    const [r, g, b, a] = await sample(Math.round(anchor.x + dx), Math.round(anchor.y + dy));
+    return a > 120 && r + g + b < 700;
+  };
+  const bands = [];
+  let current = null;
+  for (let dy = -60; dy <= 60; dy += 1) {
+    let ink = 0;
+    for (let dx = -60; dx <= 60; dx += 2) if (await inked(dx, dy)) ink += 1;
+    if (ink > 0) {
+      if (current) {
+        current.y1 = dy;
+        current.ink += ink;
+      } else {
+        current = { y0: dy, y1: dy, ink };
+        bands.push(current);
+      }
+    } else current = null;
+  }
+  const widths = [];
+  const picks = [];
+  for (const band of bands) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let sampleAt = null;
+    for (let dx = -60; dx <= 60; dx += 1) {
+      for (let dy = band.y0; dy <= band.y1; dy += 2) {
+        if (await inked(dx, dy)) {
+          if (dx < minX) minX = dx;
+          if (dx > maxX) maxX = dx;
+          if (!sampleAt) sampleAt = { dx, dy };
+        }
+      }
+    }
+    widths.push(maxX === -Infinity ? 0 : maxX - minX);
+    let hit = false;
+    if (sampleAt) {
+      const hits = await map.query.rendered({
+        x: Math.round(anchor.x + sampleAt.dx),
+        y: Math.round(anchor.y + sampleAt.dy),
+      });
+      hit = hits.some((entry) => entry.feature.id === 'wrap');
+    }
+    picks.push(hit);
+  }
+  const plan = map.debug.layerLabels('wrapped').find((entry) => entry.feature.id === 'wrap');
+  const centre = bands.length > 0 ? (bands[0].y0 + bands[bands.length - 1].y1) / 2 : 99;
+  return {
+    pass:
+      plan?.text === 'WRAP WRAP WRAP' &&
+      plan?.maxWidthPx === 54 &&
+      bands.length === 3 &&
+      widths.every((width) => width > 12 && width <= 58) &&
+      Math.abs(centre) <= 5 &&
+      picks.every(Boolean),
+    detail: { bands, widths, centre, picks, text: plan?.text, maxWidthPx: plan?.maxWidthPx },
   };
 });
 

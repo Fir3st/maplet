@@ -8,7 +8,7 @@ map.assets.addImage({
   src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
 });
 const places = map.addPoints(
-  ['River walk', 'Příliš žluťoučký', 'Market square', 'Garden'].map((name, i) => ({
+  ['River walk', 'Příliš žluťoučký kůň', 'Market square', 'Garden'].map((name, i) => ({
     id: `place-${i}`,
     properties: { name },
     position: { x: ((i % 2) - 0.5) * 0.8, y: (Math.floor(i / 2) - 0.5) * 0.55 },
@@ -27,7 +27,14 @@ const places = map.addPoints(
   },
 );
 const labels = map.addLabels(places.source, {
-  style: { minZoom: -1, color: '#263e33', sizePx: 14, collision: true, offsetPx: { x: 0, y: -42 } },
+  style: {
+    minZoom: -1,
+    color: '#263e33',
+    sizePx: 14,
+    maxWidthPx: 110,
+    collision: true,
+    offsetPx: { x: 0, y: -42 },
+  },
 });
 let visible = true,
   renamed = false;

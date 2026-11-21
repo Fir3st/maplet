@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Add label text wrapping (TEXT-10). A label style accepts `maxWidthPx`, measured
+  in CSS pixels: every explicit `\n` line wraps at the last whitespace that fits,
+  and a token wider than the limit breaks between code points. Wrapping is a
+  layout change only: the source text, its placement and the atlas key stay
+  deterministic, and a colour or state edit still patches just its appearance.
+  An unset or non-positive width keeps the previous multi-line behavior. Adds the
+  pure `wrapTextLines` kernel with unit tests and grows `battery:labels` with a
+  pixel-and-picking check whose three sampled line bands are 38 px wide inside
+  the 54 px limit. The battery passes on WebGL 1, WebGPU and forced basic WebGL 1;
+  the complete browser suite was not rerun.
+
 ## 0.1.1
 
 - Add the `locate` HTML control (UI-11).

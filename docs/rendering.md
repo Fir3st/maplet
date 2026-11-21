@@ -57,8 +57,11 @@ fallback of a loading or failed icon keeps its `color`.
 Labels default to `properties.name`. Empty text is skipped. Font registration uses
 `map.assets.addFont({ id, family, src })`; fallback fonts render while loading.
 `\n` splits a label into a vertically centred multi-line block (fixed line
-height, no automatic wrapping), with platform shaping and optional collision
-suppression: higher priority wins, ties use stable order.
+height), with platform shaping and optional collision suppression: higher
+priority wins, ties use stable order. `maxWidthPx` wraps each line at word
+boundaries to that width in CSS pixels; a token wider than the limit breaks
+between characters. The width belongs to the layer style, so every label in the
+layer wraps at the same limit; omit it to keep the typed lines.
 See [labels and pins](tutorials/labels.md).
 
 ## Markers
