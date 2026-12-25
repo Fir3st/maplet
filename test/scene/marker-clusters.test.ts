@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { isMapletError } from '../../src/api/errors.ts';
+import { makeMap } from '../helpers/fixture.ts';
+import type { MarkerHandle } from '../../src/index.ts';
 import {
   DEFAULT_CLUSTER_MIN_COUNT,
   DEFAULT_CLUSTER_RADIUS_PX,
@@ -13,6 +15,68 @@ import {
 } from '../../src/ui/marker-clusters.ts';
 
 const at = (key: string, x: number, y: number): ClusterCandidate => ({ key, x, y });
+
+test('a lazy marker handle cannot read, change or subscribe to a reused ID after rollback', async () => {
+  const { map } = await makeMap();
+  map.addMarker({ id: 'existing', position: [50, 14] });
+  let stale!: MarkerHandle;
+  assert.throws(
+    () =>
+      map.batch(() => {
+        stale = map.addMarker({ id: 'retry', position: [50, 14] });
+        throw new Error('rollback');
+      }),
+    /rollback/,
+  );
+  const replacement = map.addMarker({ id: 'retry', position: [51, 15] });
+  const rejected = (error: unknown) => isMapletError(error) && error.code === 'stale-reference';
+  assert.equal(stale.removed, true);
+  assert.throws(() => stale.getPosition(), rejected);
+  assert.throws(() => stale.on('click', () => {}), rejected);
+  assert.throws(() => stale.setPosition([52, 16]), rejected);
+  assert.equal(replacement.removed, false);
+  assert.equal(replacement.ref.generation, stale.ref.generation + 1);
+  map.destroy();
+  assert.equal(replacement.removed, true);
+});
+
+test('zoom splits a badge without republishing every still-grouped pin', async () => {
+  const { map } = await makeMap({ zoom: 10 });
+  const left = map.screenToPosition({ x: 380, y: 300 });
+  const right = map.screenToPosition({ x: 420, y: 300 });
+  const pins = map.addMarkers(
+    Array.from({ length: 1000 }, (_, i) => ({
+      id: i,
+      position: i < 500 ? left : right,
+      iconTint: '#16724c',
+    })),
+  );
+  const layer = map.layers.list({ recursive: true }).find((l) => l.id.startsWith('markers:'))!;
+  map.setMarkerClustering({ radiusPx: 64 });
+  assert.equal(map.debug.countLayerRecords(layer.id), 1);
+  let commits = 0;
+  const stop = map.on('commit', () => commits++);
+  map.setZoom(11);
+  stop();
+  assert.equal(map.debug.countLayerRecords(layer.id), 2);
+  assert.ok(commits < 20, `only the two badges and view changed, got ${commits} commits`);
+  pins[0]!.hide();
+  map.setMarkerClustering(null);
+  assert.equal(map.debug.countLayerRecords(layer.id), 999);
+  pins[0]!.show();
+  assert.equal(map.debug.countLayerRecords(layer.id), 1000);
+  map.destroy();
+});
+
+test('equidistant candidates retain cell traversal order across negative grid coordinates', () => {
+  const partition = clusterByProximity(
+    [at('right', 30, -10), at('left', -90, -10), at('tie', -30, -10)],
+    64,
+    2,
+  );
+  assert.deepEqual(partition.clusters, [{ members: ['right', 'tie'], x: 0, y: -10 }]);
+  assert.deepEqual(partition.singles, ['left']);
+});
 
 test('MARKER-11: nearby candidates group, distant ones stay single', () => {
   const { clusters, singles } = clusterByProximity(

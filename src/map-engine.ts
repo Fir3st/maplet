@@ -24,7 +24,8 @@ import type {
   Unsubscribe,
   Unsubscribe as Off,
 } from './api/types.ts';
-import { crs as crsRegistry, type Crs } from './math/crs.ts';
+import { crs as crsRegistry, nativeProjectionCode, type Crs } from './math/crs.ts';
+import { transformOrigin, worldScaleAt } from './math/transform.ts';
 import { boundsToWorldRect, queryDataAt, queryDataRect, type AreaRelation } from './scene/query.ts';
 import {
   type LayerKind,
@@ -487,6 +488,8 @@ export interface MapEngine {
   readonly locate: LocateHandle;
   /** Read-only diagnostics; used by tests and the demo statistics panel. */
   readonly debug: DebugHandle;
+  /** One synchronous marker pass, with one camera transform and no feature snapshots. */
+  pointProjector(sourceId: string): (ref: FeatureRef) => ScreenPoint | null;
   /**
    * Dispatches a feature event for an already resolved target (MARKER-15): a
    * keyboard activation must reach the same listeners as a pointer click. The
@@ -1832,6 +1835,24 @@ function buildHandle(
     relations,
     bindings,
     query,
+    pointProjector(sourceId) {
+      const source = scene.getSourceImpl(sourceId);
+      const transform = view.transform();
+      const origin = transformOrigin(transform);
+      const scale = worldScaleAt(transform.zoom);
+      const native = nativeProjectionCode(scene.crs) !== undefined;
+      return (ref) => {
+        if (!source || ref.sourceId !== sourceId || ref.sceneId !== scene.id) return null;
+        const row = source.store.get(ref.id, ref.namespace);
+        if (!row || row.generation !== ref.generation || row.geometry) return null;
+        // Keep custom CRS conversion hooks, including altitude, on their normal path.
+        if (!native) {
+          const geometry = source.snapshotOf(row).geometry;
+          return geometry.type === 'point' ? view.positionToScreen(geometry.position) : null;
+        }
+        return { x: (row.wx - origin.x) * scale, y: (row.wy - origin.y) * scale };
+      };
+    },
     dispatchFeature(input) {
       let stopped = false;
       scene.emitFeatureEvent({

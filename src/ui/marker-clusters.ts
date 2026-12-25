@@ -19,57 +19,51 @@ import { assertArgument } from '../api/errors.ts';
 import type { ScreenPoint } from '../api/types.ts';
 
 /** One clusterable point in screen coordinates (CSS px). */
-export interface ClusterCandidate {
-  /** Stable key of the underlying marker (the controller passes the record key). */
-  readonly key: string;
+export interface ClusterCandidate<T = string> {
+  /** Carry the underlying record through grouping without a second ID lookup. */
+  readonly key: T;
   readonly x: number;
   readonly y: number;
 }
 
 /** A group of nearby points; `x`/`y` is the running average of its members. */
-export interface ClusterGroup {
-  readonly members: readonly string[];
+export interface ClusterGroup<T = string> {
+  readonly members: readonly T[];
   readonly x: number;
   readonly y: number;
 }
 
-export interface ClusterPartition {
+export interface ClusterPartition<T = string> {
   /** Groups that reached `minCount`; every other point stays individual. */
-  readonly clusters: readonly ClusterGroup[];
+  readonly clusters: readonly ClusterGroup<T>[];
   /** Keys of the individual points, in input order. */
-  readonly singles: readonly string[];
+  readonly singles: readonly T[];
 }
 
 /**
  * Groups points whose screen distance is within `radiusPx`, joining the nearest
  * running centre and starting a new group when none is in reach.
  */
-export function clusterByProximity(
-  points: readonly ClusterCandidate[],
+export function clusterByProximity<T>(
+  points: readonly ClusterCandidate<T>[],
   radiusPx: number,
   minCount: number,
-): ClusterPartition {
+): ClusterPartition<T> {
   const radius = Math.max(radiusPx, 1);
-  const groups: { x: number; y: number; members: string[] }[] = [];
-  const grid = new Map<string, number[]>();
-  const groupCell = new Map<number, string>();
-  const cellKey = (x: number, y: number): string =>
-    `${Math.floor(x / radius)}:${Math.floor(y / radius)}`;
-  const addToGrid = (index: number, key: string): void => {
-    const bucket = grid.get(key);
-    if (bucket) bucket.push(index);
-    else grid.set(key, [index]);
-    groupCell.set(index, key);
-  };
-  const moveInGrid = (index: number, key: string): void => {
-    const previous = groupCell.get(index);
-    if (previous === key) return;
-    if (previous !== undefined) {
-      const bucket = grid.get(previous);
-      const at = bucket?.indexOf(index) ?? -1;
-      if (bucket && at >= 0) bucket.splice(at, 1);
+  type Group = { x: number; y: number; members: T[] };
+  const groups: Group[] = [];
+  // Avoid nine temporary string keys per pin without packing signed coordinates
+  // into a fixed range: offscreen markers may be very far from the origin.
+  const grid = new Map<number, Map<number, Group[]>>();
+  const addToGrid = (group: Group, x: number, y: number): void => {
+    let column = grid.get(x);
+    if (!column) {
+      column = new Map();
+      grid.set(x, column);
     }
-    addToGrid(index, key);
+    const bucket = column.get(y);
+    if (bucket) bucket.push(group);
+    else column.set(y, [group]);
   };
 
   for (const point of points) {
@@ -77,42 +71,50 @@ export function clusterByProximity(
     const cellY = Math.floor(point.y / radius);
     // A group is indexed at its centre, so every group whose centre is within
     // the radius sits in one of the nine cells around the candidate.
-    let best = -1;
+    let best: Group | undefined;
     let bestDistance = radius;
-    for (let gx = cellX - 1; gx <= cellX + 1; gx++) {
-      for (let gy = cellY - 1; gy <= cellY + 1; gy++) {
-        const bucket = grid.get(`${gx}:${gy}`);
+    for (let dx = -1; dx <= 1; dx++) {
+      const column = grid.get(cellX + dx);
+      if (!column) continue;
+      for (let dy = -1; dy <= 1; dy++) {
+        const bucket = column.get(cellY + dy);
         if (!bucket) continue;
-        for (const index of bucket) {
-          const group = groups[index]!;
+        for (const group of bucket) {
           const distance = Math.hypot(group.x - point.x, group.y - point.y);
           if (distance <= bestDistance) {
-            best = index;
+            best = group;
             bestDistance = distance;
           }
         }
       }
     }
-    if (best < 0) {
-      groups.push({ x: point.x, y: point.y, members: [point.key] });
-      addToGrid(groups.length - 1, `${cellX}:${cellY}`);
+    if (!best) {
+      const group = { x: point.x, y: point.y, members: [point.key] };
+      groups.push(group);
+      addToGrid(group, cellX, cellY);
       continue;
     }
-    const group = groups[best]!;
-    const count = group.members.length;
-    group.x += (point.x - group.x) / (count + 1);
-    group.y += (point.y - group.y) / (count + 1);
-    group.members.push(point.key);
+    const oldX = Math.floor(best.x / radius);
+    const oldY = Math.floor(best.y / radius);
+    best.members.push(point.key);
+    best.x += (point.x - best.x) / best.members.length;
+    best.y += (point.y - best.y) / best.members.length;
     // The centre moves with every member; re-index it so later candidates in a
     // chain still find the group (a chain may walk far from its first point).
-    moveInGrid(best, cellKey(group.x, group.y));
+    const x = Math.floor(best.x / radius);
+    const y = Math.floor(best.y / radius);
+    if (x !== oldX || y !== oldY) {
+      const previous = grid.get(oldX)!.get(oldY)!;
+      previous.splice(previous.indexOf(best), 1);
+      addToGrid(best, x, y);
+    }
   }
 
-  const clusters: ClusterGroup[] = [];
-  const singles: string[] = [];
+  const clusters: ClusterGroup<T>[] = [];
+  const singles: T[] = [];
   for (const group of groups) {
     if (group.members.length >= minCount) {
-      clusters.push({ members: group.members, x: group.x, y: group.y });
+      clusters.push(group);
     } else {
       for (const key of group.members) singles.push(key);
     }

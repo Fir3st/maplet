@@ -45,7 +45,6 @@ import {
   spiderLayout,
   type ClusterBadgeArt,
   type ClusterCandidate,
-  type ClusterPartition,
   type MarkerClusteringOptions,
   type ResolvedMarkerClustering,
 } from './marker-clusters.ts';
@@ -236,7 +235,8 @@ export function fitViewportShift(
 }
 
 interface MarkerRecord {
-  point: PointHandle<FeatureProperties>;
+  readonly ref: MarkerHandle['ref'];
+  point?: PointHandle<FeatureProperties>;
   icon: string | null;
   iconSize: number | null;
   iconAnchor: { x: number; y: number } | null;
@@ -253,7 +253,7 @@ interface MarkerRecord {
   /** Currently replaced by a badge; its markers are hidden with it. */
   clustered: boolean;
   /** Non-null on internal count badges; carries the members and last screen centre. */
-  badge: { members: MarkerRecord[]; x: number; y: number } | null;
+  badge: { members: readonly MarkerRecord[]; x: number; y: number } | null;
   /** Badge standing in for this pin; the keyboard cursor visits it in the pin's place. */
   clusterBadge: MarkerRecord | null;
   /** Screen-space fan offset while its badge is spiderfied (MARKER-18). */
@@ -313,8 +313,6 @@ export class MarkerController {
   private clustering: ResolvedMarkerClustering | null = null;
   /** Pool of internal badge records, reused across recomputes (MARKER-11). */
   private readonly badges: MarkerRecord[] = [];
-  /** Member records currently replaced by a badge, so stopping grouping reveals them. */
-  private readonly clusteredRecords = new Set<MarkerRecord>();
   /** Badge artwork per count label; bounded so long sessions cannot grow it. */
   private readonly badgeArt = new Map<string, { id: string; size: number }>();
   private badgeSerial = 0;
@@ -381,9 +379,11 @@ export class MarkerController {
         position: option.position,
         properties: (option.properties ?? {}) as FeatureProperties,
       };
-      const point = this.layer.add(input) as unknown as PointHandle<P>;
+      // Keep the source's per-pin commits and generated ID order. A reference
+      // suffices for drawing; most pins never need a second public handle.
+      const ref = this.layer.addMany([input]).refs[0]!;
       const record: MarkerRecord = {
-        point: point as unknown as PointHandle<FeatureProperties>,
+        ref,
         icon: option.icon ?? null,
         iconSize: option.iconSize ?? null,
         iconAnchor: option.iconAnchor === undefined ? null : { ...option.iconAnchor },
@@ -408,13 +408,13 @@ export class MarkerController {
         alt: option.alt ?? null,
         keyboard: option.keyboard !== false,
       };
-      this.records.set(featureRefKey(record.point.ref), record);
+      this.records.set(featureRefKey(ref), record);
       this.applyAppearance(record);
       if (record.tooltip?.permanent) this.openTooltipElement(record, true);
-      return this.handle(record, point);
+      return this.handle<P>(record);
     });
     if (this.clustering) this.recomputeClusters();
-    this.refreshPinsStop();
+    else this.refreshPinsStop();
     return handles;
   }
 
@@ -425,23 +425,56 @@ export class MarkerController {
     this.closePopupElement();
     for (const record of [...this.openTooltips]) this.closeTooltipElement(record);
     for (const off of this.unsubscribes.splice(0)) off();
+    // A surviving handle must not retain its former cluster through the badge.
+    for (const badge of this.badges) badge.badge!.members = [];
+    this.badges.length = 0;
+    this.badgeArt.clear();
     this.records.clear();
-    this.clusteredRecords.clear();
   }
 
-  private handle<P>(record: MarkerRecord, point: PointHandle<P>): MarkerHandle<P> {
+  private removed(record: MarkerRecord): boolean {
+    const { features } = this.layer.source;
+    const { id, generation } = record.ref;
+    return (
+      this.destroyed ||
+      this.layer.removed ||
+      !features.has(id) ||
+      features.ref(id).generation !== generation
+    );
+  }
+
+  /** Resolve lazily for listeners and edits, never rebind to a recycled ID. */
+  private point(record: MarkerRecord): PointHandle<FeatureProperties> {
+    if (record.point) return record.point;
+    const point = this.layer.get(record.ref.id);
+    if (!point || point.ref.generation !== record.ref.generation)
+      fail('stale-reference', `feature ${String(record.ref.id)} has been removed`);
+    return (record.point = point);
+  }
+
+  /** Reading a cluster's bounds must not materialize a handle for every member. */
+  private position(record: MarkerRecord): Position {
+    if (this.layer.removed) fail('destroyed', 'the marker layer has been removed');
+    const snapshot = this.layer.source.features.get(record.ref.id);
+    if (!snapshot || snapshot.ref.generation !== record.ref.generation)
+      fail('stale-reference', `feature ${String(record.ref.id)} has been removed`);
+    return snapshot.geometry.position;
+  }
+
+  private handle<P>(record: MarkerRecord): MarkerHandle<P> {
     const isPopupOpen = (): boolean => this.popup?.record === record;
+    const isRemoved = () => this.removed(record);
     return {
-      id: point.id,
-      ref: point.ref,
+      id: record.ref.id,
+      ref: record.ref as MarkerHandle<P>['ref'],
       get removed() {
-        return point.removed;
+        return isRemoved();
       },
-      ...featureEvents((fn, options) => point.onFeature(fn, options)),
-      getPosition: () => point.getPosition(),
+      ...featureEvents((fn, options) => this.point(record).onFeature(fn, options)),
+      getPosition: () => this.position(record),
       setPosition: (position) => {
         this.collapseSpider();
-        const commit = point.setPosition(position);
+        const commit = this.point(record).setPosition(position);
         if (this.clustering) this.recomputeClusters();
         return commit;
       },
@@ -498,7 +531,7 @@ export class MarkerController {
     if (hidden) this.parkMemberOverlays(record);
     else this.restoreMemberOverlays(record);
     if (this.clustering) this.recomputeClusters();
-    this.refreshPinsStop();
+    else this.refreshPinsStop();
   }
 
   private setTooltip(record: MarkerRecord, value: MarkerTooltipInit | MarkerContent | null): void {
@@ -531,19 +564,18 @@ export class MarkerController {
 
   private removeRecord(record: MarkerRecord): void {
     this.collapseSpider();
-    const key = featureRefKey(record.point.ref);
+    const key = featureRefKey(record.ref);
     if (this.focusedKey === key) this.focusedKey = null;
     this.closeTooltipElement(record);
     if (this.popup?.record === record) this.closePopupElement();
-    record.point.remove();
+    this.point(record).remove();
     this.records.delete(key);
-    this.clusteredRecords.delete(record);
     if (this.clustering) this.recomputeClusters();
-    this.refreshPinsStop();
+    else this.refreshPinsStop();
   }
 
   private assertLive(record: MarkerRecord): void {
-    if (this.destroyed || record.point.removed) fail('destroyed', 'the marker has been removed');
+    if (this.removed(record)) fail('destroyed', 'the marker has been removed');
   }
 
   /** Overrides are rebuilt from scratch so `setIcon(null)` restores defaults. */
@@ -565,8 +597,11 @@ export class MarkerController {
       ...(record.iconTint === null ? {} : { iconTint: record.iconTint }),
       ...(record.draggable ? { draggable: true } : {}),
     };
-    record.point.clearStyle();
-    if (Object.keys(applied).length > 0) record.point.setStyle(applied);
+    // The marker owns the entire override. Replace it in one write rather than
+    // publishing a transient default style and then patching it back.
+    const ref = record.ref;
+    if (Object.keys(applied).length > 0) this.layer.setFeatureStyle(ref, applied);
+    else if (this.layer.hasFeatureStyle(ref)) this.layer.clearFeatureStyle(ref);
   }
 
   private onFeature(event: MapFeatureEvent): void {
@@ -645,60 +680,42 @@ export class MarkerController {
    * stability — survives a drag of the map.
    */
   private recomputeClusters(): void {
-    if (this.destroyed || this.applyingClusters || this.spider) return;
+    if (this.destroyed || this.layer.removed || this.applyingClusters || this.spider) return;
     const clustering = this.clustering;
     const zoom = this.engine.view.get().zoom;
     this.lastClusterZoom = zoom;
     const active =
-      clustering !== null && (clustering.disableAtZoom === null || zoom < clustering.disableAtZoom);
-    const candidates: ClusterCandidate[] = [];
-    const records = new Map<string, MarkerRecord>();
-    if (active && clustering) {
-      for (const [key, record] of this.records) {
-        if (
-          record.badge ||
-          record.point.removed ||
-          record.dragging ||
-          record.hidden ||
-          !record.clusterable
-        )
-          continue;
-        const screen = this.engine.view.positionToScreen(record.point.getPosition());
-        candidates.push({ key, x: screen.x, y: screen.y });
-        records.set(key, record);
+      clustering && (clustering.disableAtZoom === null || zoom < clustering.disableAtZoom);
+    const candidates: ClusterCandidate<MarkerRecord>[] = [];
+    if (active) {
+      const project = this.engine.pointProjector(this.layer.sourceId);
+      for (const record of this.records.values()) {
+        if (record.badge || record.dragging || record.hidden || !record.clusterable) continue;
+        const screen = project(record.ref);
+        if (screen) candidates.push({ key: record, x: screen.x, y: screen.y });
       }
     }
-    const partition =
-      active && clustering
-        ? clusterByProximity(candidates, clustering.radiusPx, clustering.minCount)
-        : {
-            clusters: [] as ClusterPartition['clusters'],
-            singles: [] as ClusterPartition['singles'],
-          };
+    const clusters = active
+      ? clusterByProximity(candidates, clustering.radiusPx, clustering.minCount).clusters
+      : [];
     this.applyingClusters = true;
     try {
-      const badgeOf = new Map<string, MarkerRecord>();
-      partition.clusters.forEach((group, index) => {
+      for (const record of this.records.values()) record.clusterBadge = null;
+      clusters.forEach((group, index) => {
         const badge = this.badgeAt(index);
-        const members = group.members.map((key) => records.get(key)!);
-        for (const member of members) badgeOf.set(featureRefKey(member.point.ref), badge);
-        this.updateBadge(badge, members, group.x, group.y);
+        for (const member of group.members) member.clusterBadge = badge;
+        this.updateBadge(badge, group.members, group.x, group.y);
       });
-      for (let index = partition.clusters.length; index < this.badges.length; index++) {
+      for (let index = clusters.length; index < this.badges.length; index++) {
         this.parkBadge(this.badges[index]!);
       }
-      // Members of the last pass are touched too: when grouping turns off (or
-      // every pin moves out of reach) their pins must come back.
-      const touched = new Set<MarkerRecord>(records.values());
-      for (const record of this.clusteredRecords) touched.add(record);
-      for (const record of touched) {
-        const badge = badgeOf.get(featureRefKey(record.point.ref)) ?? null;
-        const clustered = badge !== null;
-        if (record.clustered === clustered && record.clusterBadge === badge) continue;
+      // Changing badges affects keyboard order, but a hidden member stays
+      // hidden. Only crossings between individual and grouped need a write.
+      for (const record of this.records.values()) {
+        const clustered = record.clusterBadge !== null;
+        if (record.clustered === clustered) continue;
         record.clustered = clustered;
-        record.clusterBadge = badge;
-        if (clustered) this.clusteredRecords.add(record);
-        else this.clusteredRecords.delete(record);
+        if (!clustered && this.removed(record)) continue;
         this.applyAppearance(record);
         if (clustered) this.parkMemberOverlays(record);
         else this.restoreMemberOverlays(record);
@@ -719,6 +736,7 @@ export class MarkerController {
       properties: {},
     });
     const record: MarkerRecord = {
+      ref: point.ref,
       point,
       icon: null,
       iconSize: null,
@@ -740,7 +758,7 @@ export class MarkerController {
       alt: null,
       keyboard: true,
     };
-    this.records.set(featureRefKey(record.point.ref), record);
+    this.records.set(featureRefKey(record.ref), record);
     this.badges.push(record);
     this.applyAppearance(record);
     return record;
@@ -751,16 +769,17 @@ export class MarkerController {
    * artwork, `N pins` hover tooltip. Unchanged badges are left untouched so a
    * view change only commits what actually moved.
    */
-  private updateBadge(badge: MarkerRecord, members: MarkerRecord[], x: number, y: number): void {
+  private updateBadge(
+    badge: MarkerRecord,
+    members: readonly MarkerRecord[],
+    x: number,
+    y: number,
+  ): void {
     const count = members.length;
-    const art = clusterBadge(count);
-    const asset = this.badgeAsset(art);
     const state = badge.badge!;
+    const sameCount = !badge.hidden && state.members.length === count;
     const unchanged =
-      !badge.hidden &&
-      badge.icon === asset.id &&
-      badge.iconSize === art.size &&
-      state.members.length === members.length &&
+      sameCount &&
       state.members.every((member, index) => member === members[index]) &&
       Math.abs(state.x - x) <= 0.5 &&
       Math.abs(state.y - y) <= 0.5;
@@ -768,13 +787,16 @@ export class MarkerController {
     state.x = x;
     state.y = y;
     if (unchanged) return;
+    this.point(badge).setPosition(this.engine.view.screenToPosition({ x, y }));
+    if (sameCount) return;
+    const art = clusterBadge(count);
+    const asset = this.badgeAsset(art);
     badge.hidden = false;
     badge.icon = asset.id;
     badge.iconSize = art.size;
     badge.iconAnchor = { x: 0, y: 0 };
     const content = `${count} pin${count === 1 ? '' : 's'}`;
     badge.tooltip = { content };
-    badge.point.setPosition(this.engine.view.screenToPosition({ x, y }));
     this.applyAppearance(badge);
     const host = badge.tooltipElement?.querySelector<HTMLElement>('[data-maplet-tooltip-content]');
     if (host) this.renderContent(host, content);
@@ -784,9 +806,9 @@ export class MarkerController {
     if (badge.hidden) return;
     if (this.focusedRecord() === badge) {
       const survivor = badge.badge!.members.find(
-        (member) => member.keyboard && !member.hidden && !member.point.removed,
+        (member) => member.keyboard && !member.hidden && !this.removed(member),
       );
-      if (survivor) this.focusedKey = featureRefKey(survivor.point.ref);
+      if (survivor) this.focusedKey = featureRefKey(survivor.ref);
     }
     badge.hidden = true;
     badge.icon = null;
@@ -817,9 +839,9 @@ export class MarkerController {
   /** Badge click: fit the member bounds, or fan them when the zoom cannot separate them. */
   private zoomToCluster(badge: MarkerRecord): void {
     const members = (badge.badge?.members ?? []).filter(
-      (member) => !member.point.removed && !member.hidden,
+      (member) => !this.removed(member) && !member.hidden,
     );
-    const bounds = boundsFromPositions(members.map((member) => member.point.getPosition()));
+    const bounds = boundsFromPositions(members.map((member) => this.position(member)));
     if (!bounds) return;
     const disableAtZoom = this.clustering?.disableAtZoom ?? null;
     const before = this.engine.view.get().zoom;
@@ -839,20 +861,21 @@ export class MarkerController {
    */
   private spiderfy(badge: MarkerRecord, members: readonly MarkerRecord[]): void {
     this.collapseSpider();
-    const active = members.filter((member) => !member.point.removed && !member.hidden);
+    const active = members.filter((member) => !this.removed(member) && !member.hidden);
     if (active.length < 2) return;
     const largest = active.reduce(
       (size, pin) => Math.max(size, pin.iconSize ?? DEFAULT_MARKER_SIZE),
       DEFAULT_MARKER_SIZE,
     );
     const offsets = spiderLayout(active.length, largest * 1.25);
-    const centre = this.engine.view.positionToScreen(badge.point.getPosition());
+    const project = this.engine.pointProjector(this.layer.sourceId);
+    const centre = project(badge.ref)!;
     this.spider = { badge, members: active, zoom: this.engine.view.get().zoom };
     this.closeTooltipElement(badge);
     badge.hidden = true;
     this.applyAppearance(badge);
     active.forEach((member, index) => {
-      const point = this.engine.view.positionToScreen(member.point.getPosition());
+      const point = project(member.ref)!;
       const offset = offsets[index]!;
       member.spiderOffset = {
         x: centre.x + offset.x - point.x,
@@ -874,12 +897,12 @@ export class MarkerController {
     this.spider = null;
     for (const member of spider.members) this.parkMemberOverlays(member);
     for (const member of spider.members) {
-      if (member.point.removed) continue;
+      if (this.removed(member)) continue;
       member.spiderOffset = null;
       member.clustered = true;
       this.applyAppearance(member);
     }
-    if (!spider.badge.point.removed) {
+    if (!this.removed(spider.badge)) {
       spider.badge.hidden = false;
       this.applyAppearance(spider.badge);
     }
@@ -955,10 +978,10 @@ export class MarkerController {
     if (this.records.size === 0 && !this.pinsStop) return;
     const stop = this.ensurePinsStop();
     if (!stop) return;
-    const reachable = this.focusableRecords().length;
-    stop.tabIndex = reachable > 0 ? 0 : -1;
-    stop.setAttribute('aria-label', pinsStopLabel(reachable));
-    if (this.pinFocusActive) this.settlePinCursor('current');
+    const records = this.focusableRecords();
+    stop.tabIndex = records.length > 0 ? 0 : -1;
+    stop.setAttribute('aria-label', pinsStopLabel(records.length));
+    if (this.pinFocusActive) this.settlePinCursor('current', records);
   }
 
   /**
@@ -968,32 +991,32 @@ export class MarkerController {
    */
   private focusableRecords(): MarkerRecord[] {
     const container = this.container;
-    if (!container) return [];
+    if (!container || this.layer.removed) return [];
     const bounds = container.getBoundingClientRect();
+    const project = this.engine.pointProjector(this.layer.sourceId);
     const records: MarkerRecord[] = [];
     const visited = new Set<MarkerRecord>();
     for (const record of this.records.values()) {
       if (record.badge) continue;
-      if (this.pinReachable(record, bounds)) {
-        records.push(record);
-        continue;
+      let target = record;
+      if (record.clustered && record.clusterBadge) {
+        target = record.clusterBadge;
+        if (visited.has(target)) continue;
+        visited.add(target);
       }
-      const badge = record.clusterBadge;
-      if (!badge || visited.has(badge)) continue;
-      visited.add(badge);
-      if (this.pinReachable(badge, bounds)) records.push(badge);
+      if (!target.hidden && target.keyboard && this.pinCentre(target, bounds, project))
+        records.push(target);
     }
     return records;
   }
 
-  private pinReachable(record: MarkerRecord, bounds: DOMRect): boolean {
-    if (record.point.removed || record.hidden || record.clustered || !record.keyboard) return false;
-    return this.pinCentre(record, bounds) !== null;
-  }
-
   /** Sprite centre while it lies inside the container; null once it left the view. */
-  private pinCentre(record: MarkerRecord, bounds: DOMRect): ScreenPoint | null {
-    const screen = this.screenOf(record);
+  private pinCentre(
+    record: MarkerRecord,
+    bounds: DOMRect,
+    project?: ReturnType<MapEngine['pointProjector']>,
+  ): ScreenPoint | null {
+    const screen = this.screenOf(record, project);
     if (!screen) return null;
     const anchor = record.iconAnchor ?? DEFAULT_MARKER_ANCHOR;
     const centre = { x: screen.x + anchor.x, y: screen.y + anchor.y };
@@ -1020,8 +1043,7 @@ export class MarkerController {
    * Moves the cursor; `current` keeps the remembered pin, so tabbing back into
    * the stop continues where the user left off.
    */
-  private settlePinCursor(step: FocusStep | 'current'): void {
-    const records = this.focusableRecords();
+  private settlePinCursor(step: FocusStep | 'current', records = this.focusableRecords()): void {
     const focused = this.focusedRecord();
     let current = focused ? records.indexOf(focused) : -1;
     // When the badge and its members exchange places, keep keyboard focus
@@ -1044,7 +1066,7 @@ export class MarkerController {
       return;
     }
     const record = records[index]!;
-    this.focusedKey = featureRefKey(record.point.ref);
+    this.focusedKey = featureRefKey(record.ref);
     this.placePinRing();
     if (this.pinAnnouncer) {
       this.pinAnnouncer.textContent = focusAnnouncement(
@@ -1145,7 +1167,7 @@ export class MarkerController {
     if (!centre) return;
     this.engine.dispatchFeature({
       type: 'click',
-      feature: record.point.ref,
+      feature: record.ref,
       layerId: this.layer.id,
       screen: centre,
       originalEvent,
@@ -1171,14 +1193,19 @@ export class MarkerController {
 
   /** Re-places every open overlay from the marker's current screen position. */
   private reposition(): void {
-    if (this.destroyed) return;
+    if (this.destroyed || (!this.popup && !this.openTooltips.size && !this.pinFocusActive)) return;
+    if (this.layer.removed) {
+      this.destroy();
+      return;
+    }
+    const project = this.engine.pointProjector(this.layer.sourceId);
     if (this.popup) {
-      const screen = this.screenOf(this.popup.record);
+      const screen = this.screenOf(this.popup.record, project);
       if (screen) this.placePopup(this.popup, screen);
       else this.closePopupElement();
     }
     for (const record of [...this.openTooltips]) {
-      const screen = this.screenOf(record);
+      const screen = this.screenOf(record, project);
       if (!screen) {
         this.closeTooltipElement(record);
         continue;
@@ -1188,9 +1215,12 @@ export class MarkerController {
     this.placePinRing();
   }
 
-  private screenOf(record: MarkerRecord): ScreenPoint | null {
-    if (record.point.removed) return null;
-    const screen = this.engine.view.positionToScreen(record.point.getPosition());
+  private screenOf(
+    record: MarkerRecord,
+    project = this.engine.pointProjector(this.layer.sourceId),
+  ): ScreenPoint | null {
+    const screen = project(record.ref);
+    if (!screen) return null;
     const offset = record.spiderOffset;
     return offset === null ? screen : { x: screen.x + offset.x, y: screen.y + offset.y };
   }
