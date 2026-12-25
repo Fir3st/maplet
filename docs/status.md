@@ -1,6 +1,6 @@
 # Implementation status
 
-Maplet is a pre-1.0 library (`0.1.0`). This document describes the
+Maplet is a pre-1.0 library (`0.2.0`). This document describes the
 implementation, reproducible checks and known gaps. It replaces the internal
 development log; no external planning documents or saved screenshots are needed
 to use this repository.

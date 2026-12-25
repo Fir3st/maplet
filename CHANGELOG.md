@@ -1,6 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+- Speed up large point layers. Equal-priority points use stable slot order
+  without sorting a full set of records. Uniform styles are packed once per
+  rebuild, columnar imports avoid duplicate ID strings, and bounds updates
+  rescan only the pages that changed.
+
+- Limit spatial queries to the requested sources. `query.area()` and the map's
+  results list stop after finding the page and one more matching feature.
+  Pagination keeps the same result order and revision checks.
+
+- Reduce memory use and zoom work for clustered markers. Grouping uses stored
+  point coordinates on built-in projections and creates point handles on demand.
+  Pins that remain grouped no longer publish redundant style changes when they
+  switch badges, so listeners may receive fewer `commit` events.
 
 - Add label text wrapping (TEXT-10). A label style accepts `maxWidthPx`, measured
   in CSS pixels: every explicit `\n` line wraps at the last whitespace that fits,
