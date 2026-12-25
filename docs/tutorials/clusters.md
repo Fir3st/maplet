@@ -43,16 +43,23 @@ pin.hide(); // leaves its badge's count; show() puts it back
 - `cluster: false` keeps one pin individual inside a crowd.
 - A pin being dragged stays individual for the gesture; at `dragend` it joins or
   leaves a group and the badge counts follow.
-- A grouped pin's permanent tooltip and open popup leave the map with the pin
-  and come back when it ungroups.
-- Grouping is resolved in screen space at the current zoom, so panning never
-  re-clusters; it re-resolves when the zoom or the pins change. Pins that share
-  one position stay one badge at the maximum zoom (no spiderfy in this alpha).
+- Grouping hides a pin's permanent tooltip and closes its popup. The tooltip
+  returns when the pin is visible again.
+
+## Pins at the same address
+
+If clicking a badge cannot change the zoom, its pins fan out on screen. Up to
+eight pins form a circle, larger groups a spiral. You can pick each pin or reach
+it with the arrow keys. `getPosition()` still returns the original coordinates.
+
+Panning keeps the fan open. Zooming, clicking the background or changing the
+group closes it. With keyboard focus on a pin, Escape closes its popup first,
+then returns to the badge.
 
 ## Live example
 
-Hover a badge for its count, click one to zoom the pins apart, cycle the radius,
-add a burst of pins and toggle clustering off to see every pin.
+Click the **4** in the centre to zoom to Market Hall. Click it again to open
+the fan, then click any of the four pins to see the counter name.
 
 <!-- example -->
 

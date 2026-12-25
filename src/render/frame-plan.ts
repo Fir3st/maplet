@@ -591,6 +591,26 @@ function visitRecords(
   } else source.store.queryRect(rect.minX, rect.minY, rect.maxX, rect.maxY, visit);
 }
 
+/** A fanned marker can still be on screen after its source point has left the
+ * resident margin. Expand only the query, not the cache's valid pan range. */
+function spriteQueryRect(layer: LayerImpl, rect: WorldRect, scale: number): WorldRect {
+  const anchor = (layer.style as PointsLayerStyle).iconAnchor;
+  let dx = Math.abs(anchor?.x ?? 0);
+  let dy = Math.abs(anchor?.y ?? 0);
+  for (const { iconAnchor, visible } of layer.overrides.values()) {
+    if (!iconAnchor || visible === false) continue;
+    dx = Math.max(dx, Math.abs(iconAnchor.x));
+    dy = Math.max(dy, Math.abs(iconAnchor.y));
+  }
+  if (!dx && !dy) return rect;
+  return {
+    minX: rect.minX - dx / scale,
+    minY: rect.minY - dy / scale,
+    maxX: rect.maxX + dx / scale,
+    maxY: rect.maxY + dy / scale,
+  };
+}
+
 /** Camera-only updates keep placement identity, atlas layout and GPU data resident. */
 function collectSymbols(
   scene: Scene,
@@ -622,7 +642,16 @@ function collectSymbols(
       if (labels) draws.push({ type: 'labels', labels });
     } else {
       const sprites: SpritePlacement[] = [];
-      const batch = collectPoints(scene, layer, source, rect, origin, scale, picks, sprites);
+      const batch = collectPoints(
+        scene,
+        layer,
+        source,
+        spriteQueryRect(layer, rect, scale),
+        origin,
+        scale,
+        picks,
+        sprites,
+      );
       if (batch) draws.push({ type: 'batch', batch });
       if (sprites.length) draws.push({ type: 'sprites', sprites });
     }

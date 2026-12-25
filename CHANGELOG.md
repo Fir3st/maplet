@@ -13,6 +13,17 @@
   the 54 px limit. The battery passes on WebGL 1, WebGPU and forced basic WebGL 1;
   the complete browser suite was not rerun.
 
+- Add marker cluster spiderfy (MARKER-18). A badge click whose member bounds fit
+  without changing the zoom now fans the pins around the badge instead of leaving
+  one badge behind. The fan uses screen-space anchor offsets, so the data
+  positions, popups, picking and the keyboard cursor stay attached to the same
+  pins; small groups use a circle and larger groups a deterministic sunflower.
+  A zoom, background click, add/remove/hide/position change, clustering change or
+  drag start collapses the fan, while panning keeps it in place; Escape does so
+  from the keyboard pin cursor. The clustering example includes four pins at
+  one address. Tests cover spacing, offscreen anchors, picking, overlay tracking
+  and keyboard focus when a badge opens or closes.
+
 ## 0.1.1
 
 - Add the `locate` HTML control (UI-11).

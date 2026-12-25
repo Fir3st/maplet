@@ -42,6 +42,7 @@ import {
   clusterBadge,
   clusterByProximity,
   resolveMarkerClustering,
+  spiderLayout,
   type ClusterBadgeArt,
   type ClusterCandidate,
   type ClusterPartition,
@@ -255,6 +256,8 @@ interface MarkerRecord {
   badge: { members: MarkerRecord[]; x: number; y: number } | null;
   /** Badge standing in for this pin; the keyboard cursor visits it in the pin's place. */
   clusterBadge: MarkerRecord | null;
+  /** Screen-space fan offset while its badge is spiderfied (MARKER-18). */
+  spiderOffset: ScreenPoint | null;
   /** Mid-drag pins stay individual so the pointer always owns the sprite. */
   dragging: boolean;
   /** A sticky/permanent tooltip closed by clustering; reopened with the pin. */
@@ -317,6 +320,12 @@ export class MarkerController {
   private badgeSerial = 0;
   /** Zoom of the last grouping pass; panning never changes the grouping. */
   private lastClusterZoom: number | null = null;
+  /** Open fan of a badge whose members cannot be separated by zooming (MARKER-18). */
+  private spider: {
+    readonly badge: MarkerRecord;
+    readonly members: readonly MarkerRecord[];
+    readonly zoom: number;
+  } | null = null;
   private applyingClusters = false;
   /** Keyboard pin focus (MARKER-15): the hidden stop, the announcer and the ring. */
   private pinsStop: HTMLElement | null = null;
@@ -337,7 +346,10 @@ export class MarkerController {
     this.unsubscribes.push(
       engine.on('feature', (event) => this.onFeature(event)),
       engine.on('pointer', (event) => {
-        if (event.type === 'click') this.closePopupElement();
+        if (event.type === 'click') {
+          this.collapseSpider();
+          this.closePopupElement();
+        }
       }),
       engine.on('viewchange', () => this.onViewChange()),
       engine.on('viewend', () => this.refreshPinsStop()),
@@ -362,6 +374,7 @@ export class MarkerController {
   addMany<P = FeatureProperties>(options: readonly MarkerOptions<P>[]): MarkerHandle<P>[] {
     if (this.destroyed || this.layer.removed)
       fail('destroyed', 'the marker layer has been removed');
+    this.collapseSpider();
     const handles = options.map((option) => {
       const input = {
         ...(option.id === undefined ? {} : { id: option.id }),
@@ -389,6 +402,7 @@ export class MarkerController {
         clustered: false,
         badge: null,
         clusterBadge: null,
+        spiderOffset: null,
         dragging: false,
         tooltipParked: false,
         alt: option.alt ?? null,
@@ -407,6 +421,7 @@ export class MarkerController {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.spider = null;
     this.closePopupElement();
     for (const record of [...this.openTooltips]) this.closeTooltipElement(record);
     for (const off of this.unsubscribes.splice(0)) off();
@@ -425,6 +440,7 @@ export class MarkerController {
       ...featureEvents((fn, options) => point.onFeature(fn, options)),
       getPosition: () => point.getPosition(),
       setPosition: (position) => {
+        this.collapseSpider();
         const commit = point.setPosition(position);
         if (this.clustering) this.recomputeClusters();
         return commit;
@@ -436,7 +452,10 @@ export class MarkerController {
       openTooltip: () => {
         if (record.tooltip) this.openTooltipElement(record, true);
       },
-      closeTooltip: () => this.closeTooltipElement(record),
+      closeTooltip: () => {
+        record.tooltipParked = false;
+        this.closeTooltipElement(record);
+      },
       openPopup: () => {
         if (!record.popup || this.popup?.record === record) return;
         this.closePopupElement();
@@ -473,6 +492,7 @@ export class MarkerController {
 
   private setHidden(record: MarkerRecord, hidden: boolean): void {
     this.assertLive(record);
+    this.collapseSpider();
     record.hidden = hidden;
     this.applyAppearance(record);
     if (hidden) this.parkMemberOverlays(record);
@@ -510,6 +530,7 @@ export class MarkerController {
   }
 
   private removeRecord(record: MarkerRecord): void {
+    this.collapseSpider();
     const key = featureRefKey(record.point.ref);
     if (this.focusedKey === key) this.focusedKey = null;
     this.closeTooltipElement(record);
@@ -527,13 +548,20 @@ export class MarkerController {
 
   /** Overrides are rebuilt from scratch so `setIcon(null)` restores defaults. */
   private applyAppearance(record: MarkerRecord): void {
+    const base = record.iconAnchor ?? DEFAULT_MARKER_ANCHOR;
+    const anchor = record.spiderOffset
+      ? {
+          x: base.x + record.spiderOffset.x,
+          y: base.y + record.spiderOffset.y,
+        }
+      : record.iconAnchor;
     const applied: FeatureOverride = {
       // Visibility is owned by the record, so a hidden pin stays hidden across
       // appearance edits and a clustered member hides together with its badge.
       ...(record.hidden || record.clustered ? { visible: false } : {}),
       ...(record.icon === null ? {} : { icon: record.icon }),
       ...(record.iconSize === null ? {} : { iconSize: record.iconSize }),
-      ...(record.iconAnchor === null ? {} : { iconAnchor: { ...record.iconAnchor } }),
+      ...(anchor === null ? {} : { iconAnchor: { ...anchor } }),
       ...(record.iconTint === null ? {} : { iconTint: record.iconTint }),
       ...(record.draggable ? { draggable: true } : {}),
     };
@@ -551,6 +579,7 @@ export class MarkerController {
           ? this.records.get(featureRefKey(event.feature))
           : undefined;
       if (record) {
+        if (!record.spiderOffset) this.collapseSpider();
         if (this.popup?.record === record) return;
         this.closePopupElement();
         if (record.badge) {
@@ -560,6 +589,7 @@ export class MarkerController {
         if (record.popup) this.openPopupElement(record);
         return;
       }
+      this.collapseSpider();
       this.closePopupElement();
       return;
     }
@@ -568,6 +598,7 @@ export class MarkerController {
     if (!record) return;
     if (event.type === 'dragstart' || event.type === 'dragend') {
       // A dragged pin stays individual for the gesture; its badge drops it.
+      if (event.type === 'dragstart') this.collapseSpider();
       record.dragging = event.type === 'dragstart';
       if (this.clustering) this.recomputeClusters();
       return;
@@ -587,7 +618,9 @@ export class MarkerController {
   setClustering(options: MarkerClusteringOptions | null): void {
     if (this.destroyed || this.layer.removed)
       fail('destroyed', 'the marker layer has been removed');
-    this.clustering = options === null ? null : resolveMarkerClustering(options);
+    const next = options === null ? null : resolveMarkerClustering(options);
+    this.collapseSpider();
+    this.clustering = next;
     this.recomputeClusters();
   }
 
@@ -597,9 +630,10 @@ export class MarkerController {
   }
 
   private onViewChange(): void {
+    const zoom = this.engine.view.get().zoom;
+    if (this.spider && Math.abs(zoom - this.spider.zoom) > 1e-9) this.collapseSpider();
     this.reposition();
     if (!this.clustering) return;
-    const zoom = this.engine.view.get().zoom;
     if (this.lastClusterZoom === null || Math.abs(zoom - this.lastClusterZoom) > 1e-9)
       this.recomputeClusters();
   }
@@ -611,7 +645,7 @@ export class MarkerController {
    * stability — survives a drag of the map.
    */
   private recomputeClusters(): void {
-    if (this.destroyed || this.applyingClusters) return;
+    if (this.destroyed || this.applyingClusters || this.spider) return;
     const clustering = this.clustering;
     const zoom = this.engine.view.get().zoom;
     this.lastClusterZoom = zoom;
@@ -700,6 +734,7 @@ export class MarkerController {
       clustered: false,
       badge: { members: [], x: 0, y: 0 },
       clusterBadge: null,
+      spiderOffset: null,
       dragging: false,
       tooltipParked: false,
       alt: null,
@@ -747,6 +782,12 @@ export class MarkerController {
 
   private parkBadge(badge: MarkerRecord): void {
     if (badge.hidden) return;
+    if (this.focusedRecord() === badge) {
+      const survivor = badge.badge!.members.find(
+        (member) => member.keyboard && !member.hidden && !member.point.removed,
+      );
+      if (survivor) this.focusedKey = featureRefKey(survivor.point.ref);
+    }
     badge.hidden = true;
     badge.icon = null;
     badge.badge!.members = [];
@@ -773,18 +814,76 @@ export class MarkerController {
     return entry;
   }
 
-  /** Badge click: fit the member bounds, capped by `disableAtZoom`. */
+  /** Badge click: fit the member bounds, or fan them when the zoom cannot separate them. */
   private zoomToCluster(badge: MarkerRecord): void {
-    const positions = (badge.badge?.members ?? [])
-      .filter((member) => !member.point.removed)
-      .map((member) => member.point.getPosition());
-    const bounds = boundsFromPositions(positions);
+    const members = (badge.badge?.members ?? []).filter(
+      (member) => !member.point.removed && !member.hidden,
+    );
+    const bounds = boundsFromPositions(members.map((member) => member.point.getPosition()));
     if (!bounds) return;
     const disableAtZoom = this.clustering?.disableAtZoom ?? null;
+    const before = this.engine.view.get().zoom;
     this.engine.view.fit(bounds, {
       padding: 40,
       ...(disableAtZoom === null ? {} : { maxZoom: disableAtZoom }),
     });
+    // A fit that changes no zoom would leave the badge unchanged (coincident
+    // pins at the limit, for example), so open the fan instead (MARKER-18).
+    if (Math.abs(this.engine.view.get().zoom - before) <= 1e-9) this.spiderfy(badge, members);
+  }
+
+  /**
+   * Fans a badge's members around its centre when zooming cannot separate them
+   * (MARKER-18). Data positions stay untouched: every pin gets a screen-space
+   * anchor offset, the badge parks, and the keyboard cursor can reach the pins.
+   */
+  private spiderfy(badge: MarkerRecord, members: readonly MarkerRecord[]): void {
+    this.collapseSpider();
+    const active = members.filter((member) => !member.point.removed && !member.hidden);
+    if (active.length < 2) return;
+    const largest = active.reduce(
+      (size, pin) => Math.max(size, pin.iconSize ?? DEFAULT_MARKER_SIZE),
+      DEFAULT_MARKER_SIZE,
+    );
+    const offsets = spiderLayout(active.length, largest * 1.25);
+    const centre = this.engine.view.positionToScreen(badge.point.getPosition());
+    this.spider = { badge, members: active, zoom: this.engine.view.get().zoom };
+    this.closeTooltipElement(badge);
+    badge.hidden = true;
+    this.applyAppearance(badge);
+    active.forEach((member, index) => {
+      const point = this.engine.view.positionToScreen(member.point.getPosition());
+      const offset = offsets[index]!;
+      member.spiderOffset = {
+        x: centre.x + offset.x - point.x,
+        y: centre.y + offset.y - point.y,
+      };
+      member.clustered = false;
+      this.applyAppearance(member);
+    });
+    // Restore parked tooltips only once all the anchors have moved. Each style
+    // commit repositions every open overlay, including those of other groups.
+    for (const member of active) this.restoreMemberOverlays(member);
+    this.refreshPinsStop();
+  }
+
+  /** Restores the badge and hides its fanned members; grouping is unchanged. */
+  private collapseSpider(): void {
+    const spider = this.spider;
+    if (!spider) return;
+    this.spider = null;
+    for (const member of spider.members) this.parkMemberOverlays(member);
+    for (const member of spider.members) {
+      if (member.point.removed) continue;
+      member.spiderOffset = null;
+      member.clustered = true;
+      this.applyAppearance(member);
+    }
+    if (!spider.badge.point.removed) {
+      spider.badge.hidden = false;
+      this.applyAppearance(spider.badge);
+    }
+    this.refreshPinsStop();
   }
 
   /** Overlays leave the map with the pin they belong to (MARKER-11). */
@@ -923,10 +1022,15 @@ export class MarkerController {
    */
   private settlePinCursor(step: FocusStep | 'current'): void {
     const records = this.focusableRecords();
-    const current =
-      this.focusedKey === null
-        ? -1
-        : records.findIndex((record) => featureRefKey(record.point.ref) === this.focusedKey);
+    const focused = this.focusedRecord();
+    let current = focused ? records.indexOf(focused) : -1;
+    // When the badge and its members exchange places, keep keyboard focus
+    // in the same group, even if another pin precedes it in layer order.
+    if (current < 0 && focused?.badge && this.spider?.badge === focused) {
+      current = records.findIndex((record) => record.clusterBadge === focused);
+    } else if (current < 0 && focused?.clusterBadge) {
+      current = records.indexOf(focused.clusterBadge);
+    }
     const index =
       step === 'current'
         ? current >= 0
@@ -993,8 +1097,9 @@ export class MarkerController {
   private onPinsStopKeyDown = (event: KeyboardEvent): void => {
     if (this.destroyed || event.key === 'Tab') return; // Tab always leaves the map
     if (event.key === 'Escape') {
-      // First Escape closes the popup, a second one leaves the pin cursor.
+      // First Escape closes the popup, then the spider fan, then the cursor.
       if (this.popup) this.closePopupElement();
+      else if (this.spider) this.collapseSpider();
       else this.leavePinFocus();
       return;
     }
@@ -1085,7 +1190,9 @@ export class MarkerController {
 
   private screenOf(record: MarkerRecord): ScreenPoint | null {
     if (record.point.removed) return null;
-    return this.engine.view.positionToScreen(record.point.getPosition());
+    const screen = this.engine.view.positionToScreen(record.point.getPosition());
+    const offset = record.spiderOffset;
+    return offset === null ? screen : { x: screen.x + offset.x, y: screen.y + offset.y };
   }
 
   /**

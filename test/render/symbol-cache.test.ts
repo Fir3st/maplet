@@ -83,6 +83,24 @@ function spriteFixture(style: Record<string, unknown> = {}) {
   return { scene, view, source, layer };
 }
 
+test('panning past the source anchor keeps a shifted spider pin visible and pickable', () => {
+  const { scene, view, layer } = spriteFixture();
+  layer.setOverride('a', { iconAnchor: { x: 100, y: 0 } });
+  view.set({ center: view.screenToPosition({ x: 780, y: 260 }) });
+  const plan = buildFramePlan(scene, options);
+  const pin = sprites(plan).sprites.find((sprite) => sprite.feature.id === 'a');
+  assert.ok(pin, 'the source is 60px offscreen but the sprite is 40px inside');
+  assert.equal(pin.sx + pin.offsetX, 40);
+  assert.equal(plan.pickTable.get(pin.pickIndex)!.feature.id, 'a');
+  layer.clearOverride('a');
+  scene.publishStateChange(true);
+  assert.deepEqual(
+    sprites(buildFramePlan(scene, options)).sprites.map((sprite) => sprite.feature.id),
+    ['b'],
+  );
+  scene.destroy();
+});
+
 test('symbol color/state-only patches keep placement identity and invalidate only their appearance', () => {
   const { scene, view, source, layer } = fixture();
   const first = labels(buildFramePlan(scene, options));

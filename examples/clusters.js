@@ -2,9 +2,8 @@ import { openExample, action, ready, report } from './shared.js';
 
 const map = await openExample();
 
-// Ninety-odd pins in five tight groups plus three lone landmarks: at the
-// default zoom every group collapses into one count badge, and zooming in
-// spreads the pins apart again.
+// Five neighbourhoods spread apart on zoom. The four counters in the market
+// share an address, so their badge stays together until it fans open.
 const groups = [
   { name: 'Harbour', at: { x: -0.62, y: 0.36 }, spread: 0.075, count: 18, tint: '#2563eb' },
   { name: 'Old town', at: { x: 0.18, y: 0.52 }, spread: 0.06, count: 14, tint: '#16724c' },
@@ -40,6 +39,10 @@ const spots = groups.flatMap((group) =>
   }),
 );
 for (const single of singles) spots.push(pin(single.name, single.at, single.tint));
+const market = { x: 0, y: 0 };
+for (const name of ['Bakery', 'Florist', 'Fishmonger', 'Greengrocer']) {
+  spots.push({ ...pin(name, market, '#be123c'), popup: `${name} · Market Hall` });
+}
 
 const pins = map.addMarkers(spots);
 map.setMarkerClustering({ radiusPx: 64 });
@@ -63,7 +66,7 @@ const zoomRow = row('Zoom');
 panel.append(heading, rows);
 const hint = document.createElement('p');
 hint.textContent =
-  'Hover a badge for its member count, click it to zoom those pins apart, and zoom back out to see them regroup.';
+  'Click the 4 in the centre to zoom to Market Hall. Click it again to reveal four counters at the same address, then select a pin.';
 panel.append(hint);
 document.querySelector('#example-extra').append(panel);
 

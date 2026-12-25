@@ -8,6 +8,7 @@ import {
   clusterBadge,
   clusterByProximity,
   resolveMarkerClustering,
+  spiderLayout,
   type ClusterCandidate,
 } from '../../src/ui/marker-clusters.ts';
 
@@ -109,6 +110,45 @@ test('MARKER-11: clustering options resolve defaults and reject nonsense', () =>
   assert.equal(invalid({ minCount: 2.5 }), true);
   assert.equal(invalid({ disableAtZoom: Number.POSITIVE_INFINITY }), true);
   assert.equal(invalid(null), true);
+});
+
+test('MARKER-18: spider offsets form a circle for small groups and a stable sunflower for large ones', () => {
+  assert.deepEqual(spiderLayout(0), []);
+  assert.deepEqual(spiderLayout(1), [{ x: 0, y: 0 }]);
+
+  const pair = spiderLayout(2);
+  assert.equal(pair.length, 2);
+  assert.ok(Math.abs(pair[0]!.x) < 1e-9 && Math.abs(pair[0]!.y + 32) < 1e-9);
+  assert.ok(Math.abs(pair[1]!.x) < 1e-9 && Math.abs(pair[1]!.y - 32) < 1e-9);
+
+  const circle = spiderLayout(4);
+  assert.equal(circle.length, 4);
+  for (const [index, offset] of circle.entries()) {
+    const expected = [
+      { x: 0, y: -32 },
+      { x: 32, y: 0 },
+      { x: 0, y: 32 },
+      { x: -32, y: 0 },
+    ][index]!;
+    assert.ok(Math.abs(offset.x - expected.x) < 1e-9);
+    assert.ok(Math.abs(offset.y - expected.y) < 1e-9);
+  }
+
+  const many = spiderLayout(20);
+  assert.equal(many.length, 20);
+  const keys = new Set(many.map((offset) => `${offset.x.toFixed(6)}:${offset.y.toFixed(6)}`));
+  assert.equal(keys.size, 20, 'every spider point has its own position');
+  const radii = many.map((offset) => Math.hypot(offset.x, offset.y));
+  assert.ok(radii.every((radius, index) => index === 0 || radius >= radii[index - 1]!));
+  assert.deepEqual(spiderLayout(20), many);
+});
+
+test('MARKER-18: dense fans keep at least a default pin width between centres', () => {
+  const offsets = spiderLayout(100);
+  const distances = offsets.flatMap((point, index) =>
+    offsets.slice(0, index).map((other) => Math.hypot(point.x - other.x, point.y - other.y)),
+  );
+  assert.ok(Math.min(...distances) >= 32, 'the 32px markers need separate click targets');
 });
 
 test('MARKER-11: badge artwork follows the member count in three tiers', () => {

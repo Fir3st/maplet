@@ -16,6 +16,7 @@
  */
 
 import { assertArgument } from '../api/errors.ts';
+import type { ScreenPoint } from '../api/types.ts';
 
 /** One clusterable point in screen coordinates (CSS px). */
 export interface ClusterCandidate {
@@ -119,7 +120,11 @@ export function clusterByProximity(
   return { clusters, singles };
 }
 
-/** Clustering options; `null` in `setMarkerClustering` turns clustering off. */
+/**
+ * Clustering options; `null` in `setMarkerClustering` turns clustering off.
+ * A badge whose members cannot be separated by zooming fans them around it
+ * (MARKER-18).
+ */
 export interface MarkerClusteringOptions {
   /** Screen radius in CSS px within which pins group; default 64. */
   readonly radiusPx?: number;
@@ -138,6 +143,38 @@ export interface ResolvedMarkerClustering {
 
 export const DEFAULT_CLUSTER_RADIUS_PX = 64;
 export const DEFAULT_CLUSTER_MIN_COUNT = 2;
+
+/** Groups up to this size use an evenly spaced circle. */
+const SPIDER_CIRCLE_MAX = 8;
+/** Nominal spacing for the default 32px pins, including a gap. */
+const SPIDER_SPACING_PX = 40;
+
+/**
+ * Screen offsets that fan a badge's members around its centre (MARKER-18).
+ *
+ * Small groups form a circle; larger groups use a deterministic golden-angle
+ * sunflower so every pin keeps a visible gap. The first point sits at the top
+ * for a circle, and the result order matches the member order. A count below
+ * one returns no offsets.
+ */
+export function spiderLayout(count: number, spacing = SPIDER_SPACING_PX): ScreenPoint[] {
+  if (count <= 0) return [];
+  if (count === 1) return [{ x: 0, y: 0 }];
+  if (count <= SPIDER_CIRCLE_MAX) {
+    const radius = Math.max(32, spacing / (2 * Math.sin(Math.PI / count)));
+    return Array.from({ length: count }, (_, index) => {
+      const angle = -Math.PI / 2 + (2 * Math.PI * index) / count;
+      return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
+    });
+  }
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  return Array.from({ length: count }, (_, index) => {
+    // Give each pin spacing² of disc area, including at the outer edge.
+    const angle = index * goldenAngle;
+    const radius = spacing * Math.sqrt((index + 1) / Math.PI);
+    return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
+  });
+}
 
 export function resolveMarkerClustering(
   options: MarkerClusteringOptions,

@@ -93,11 +93,13 @@ The handle also exposes `setIcon`, `setDraggable`, `setTooltip`, `setPopup`,
 `setMarkerClustering(options)` groups pins whose screen distance is within
 `radiusPx` (default 64) into one count badge; `null` shows every pin again.
 A badge is an internal sprite (reserved `maplet-cluster:` id prefix) that hovers
-a `N pins` tooltip and fits the member bounds on click, so the pins separate.
-Keyboard users reach the pins through one hidden focus stop inside the
-container: Tab enters it, arrows move a ring cursor (announced through a polite
-live region), Enter activates the focused pin like a click, and Escape closes
-the popup then leaves the cursor.
+a `N pins` tooltip and fits the member bounds on click, so the pins separate. A
+click that cannot change the zoom (coincident pins or the limit) instead fans the
+members around the badge; panning keeps the fan, and a zoom or background click
+restores the badge. Keyboard users reach the pins through one hidden focus stop
+inside the container: Tab enters it, arrows move a ring cursor (announced through
+a polite live region), Enter activates the focused pin like a click, and Escape
+closes the popup, then the fan, then leaves the cursor.
 See [marker contracts](decisions.md#markers), the
 [markers tutorial](tutorials/markers.md) and the
 [clustering tutorial](tutorials/clusters.md).

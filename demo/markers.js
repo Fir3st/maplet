@@ -1,5 +1,5 @@
 /**
- * Marker battery (MARKER-01..17): Leaflet-style pins with a hover/permanent
+ * Marker battery (MARKER-01..19): Leaflet-style pins with a hover/permanent
  * tooltip, a click popup, per-marker dragging, optional clustering into count
  * badges and keyboard focus with a ring cursor. Pins are GPU sprites — never a
  * DOM element per marker — while tooltips, popups and the keyboard ring are
@@ -24,7 +24,7 @@ function finalize() {
   result.ms = Math.round(performance.now() - started);
   result.pass =
     result.errors.length === 0 &&
-    result.checks.length === 17 &&
+    result.checks.length === 19 &&
     result.checks.every((entry) => entry.pass);
   window.__markerCheckResult = result;
   document.title = 'marker-check-done';
@@ -1285,6 +1285,205 @@ await check(
         popupOpened,
         emptyTabIndex: emptyStop ? emptyStop.tabIndex : null,
       },
+    };
+  },
+);
+
+await check(
+  'MARKER-18 a badge at the zoom limit fans its pins apart; a background click collapses them',
+  async () => {
+    const pinsOf = () =>
+      map.debug
+        .layerSprites(markerLayerId())
+        .filter((sprite) => String(sprite.assetId) === 'maplet-marker-pin');
+    const first = map.addMarker({
+      id: 'sp1',
+      position: screen(320, 240),
+      popup: 'Spider one',
+      tooltip: { content: 'Top pin', permanent: true },
+    });
+    const second = map.addMarker({ id: 'sp2', position: screen(320, 240), popup: 'Spider two' });
+    const original = [first.getPosition(), second.getPosition()];
+    map.setMarkerClustering({ radiusPx: 64 });
+    await sleep(260);
+    const start = {
+      badges: badgeSprites().map(badgeLabel),
+      pins: pinsOf().length,
+    };
+    const anchor = anchorOf(first);
+    await click(Math.round(anchor.x), Math.round(anchor.y));
+    await sleep(380);
+    const zoomed = {
+      zoom: map.getZoom(),
+      atLimit: Math.abs(map.getZoom() - 24) <= 0.01,
+      badges: badgeSprites().map(badgeLabel),
+      pins: pinsOf().length,
+    };
+    // The second press cannot zoom further, so the badge fans instead.
+    const centre = anchorOf(first);
+    await click(Math.round(centre.x), Math.round(centre.y));
+    await sleep(380);
+    const sprites = pinsOf();
+    const inks = await Promise.all(
+      sprites.map((sprite) =>
+        sample(Math.round(sprite.sx + sprite.offsetX), Math.round(sprite.sy + sprite.offsetY - 10)),
+      ),
+    );
+    const fan = {
+      badges: badgeSprites().length,
+      pins: sprites.length,
+      anchors: new Set(
+        sprites.map((sprite) => `${Math.round(sprite.offsetX)}:${Math.round(sprite.offsetY)}`),
+      ).size,
+      drawn: inks.every((pixel) => near(pixel, PIN_BODY)),
+    };
+    // The keyboard cursor reaches the fanned pins and its ring follows them.
+    pinsStop().focus();
+    await sleep(80);
+    const ring = focusRing() ? domBox(focusRing()) : null;
+    const centres = sprites.map((sprite) => ({
+      x: sprite.sx + sprite.offsetX,
+      y: sprite.sy + sprite.offsetY,
+    }));
+    const keyboard = {
+      label: pinsLabel(),
+      onFan:
+        !!ring &&
+        centres.some(
+          (point) =>
+            Math.abs(ring.cx - point.x) <= 1 &&
+            Math.abs((ring.top + ring.bottom) / 2 - point.y) <= 1,
+        ),
+    };
+    // Two pins sit 32px above and below the same data position. Check both
+    // click targets independently of the offsets reported by the frame plan.
+    const x = Math.round(anchorOf(first).x);
+    const y = Math.round(anchorOf(first).y);
+    await click(x, y - 32 - 24);
+    const topOpened = first.popupOpen && !second.popupOpen;
+    await click(x, y + 32 - 24);
+    const bottomOpened = second.popupOpen && !first.popupOpen;
+    map.setCenter(screen(350, 220));
+    const shifted = anchorOf(first);
+    const follows = (node, dy) =>
+      node &&
+      Math.abs(domBox(node).cx - shifted.x) <= 1 &&
+      Math.abs(domBox(node).bottom - (shifted.y + dy - 36)) <= 1;
+    const overlays = {
+      tooltip: !!follows(first.tooltipElement(), -32),
+      popup: !!follows(second.popupElement(), 32),
+      moved: Math.abs(shifted.x - x) > 20,
+      unchanged: [first, second].every(
+        (pin, i) =>
+          pin.getPosition().lat === original[i].lat && pin.getPosition().lng === original[i].lng,
+      ),
+    };
+    await click(560, 420);
+    await sleep(320);
+    const collapsed = {
+      badges: badgeSprites().map(badgeLabel),
+      pins: pinsOf().length,
+      popup: first.popupOpen || second.popupOpen,
+      tooltip: first.tooltipOpen,
+    };
+    // At the limit one click reopens the fan; Escape collapses it from the cursor.
+    const reopen = anchorOf(first);
+    await click(Math.round(reopen.x), Math.round(reopen.y));
+    await sleep(380);
+    pinsStop().focus();
+    await sleep(80);
+    key('Escape');
+    await sleep(260);
+    const escaped = {
+      badges: badgeSprites().map(badgeLabel),
+      pins: pinsOf().length,
+    };
+    first.remove();
+    second.remove();
+    map.setMarkerClustering(null);
+    await sleep(220);
+    return {
+      pass:
+        start.badges.join() === '2' &&
+        start.pins === 0 &&
+        zoomed.atLimit &&
+        zoomed.badges.join() === '2' &&
+        zoomed.pins === 0 &&
+        fan.badges === 0 &&
+        fan.pins === 2 &&
+        fan.anchors === 2 &&
+        fan.drawn &&
+        keyboard.label === 'Map pins (2). Arrow keys move between pins, Enter activates.' &&
+        keyboard.onFan &&
+        topOpened &&
+        bottomOpened &&
+        Object.values(overlays).every(Boolean) &&
+        collapsed.badges.join() === '2' &&
+        collapsed.pins === 0 &&
+        !collapsed.popup &&
+        !collapsed.tooltip &&
+        escaped.badges.join() === '2' &&
+        escaped.pins === 0,
+      detail: {
+        start,
+        zoomed,
+        fan,
+        keyboard,
+        topOpened,
+        bottomOpened,
+        overlays,
+        collapsed,
+        escaped,
+      },
+    };
+  },
+);
+
+await check(
+  'MARKER-19 keyboard focus follows the badge and its members across changes',
+  async () => {
+    map.setZoom(24);
+    const other = map.addMarker({ id: 'outside', position: screen(450, 200), alt: 'Other' });
+    const position = screen(320, 240);
+    const first = map.addMarker({ id: 'first', position, alt: 'First' });
+    const second = map.addMarker({ id: 'second', position, alt: 'Second', popup: 'Second pin' });
+    map.setMarkerClustering({ radiusPx: 64 });
+    pinsStop().focus();
+    key('End');
+    const badge = announced();
+    key('Enter');
+    const entered = announced();
+    key('ArrowRight');
+    key('Enter');
+    const activated = second.popupOpen;
+    key('Escape');
+    const afterPopup = announced();
+    key('Escape');
+    const returned = announced();
+    key('Enter');
+    second.hide();
+    const reset = first.getPosition();
+    const ungrouped =
+      badgeSprites().length === 0 &&
+      !second.popupOpen &&
+      Math.abs(domBox(focusRing()).bottom - map.positionToScreen(reset).y) <= 1;
+    second.show();
+    key('End');
+    key('Enter');
+    map.setZoom(23);
+    const regrouped = badgeSprites().map(badgeLabel).join() === '2';
+    map.setMarkerClustering(null);
+    [other, first, second].forEach((pin) => pin.remove());
+    return {
+      pass:
+        badge === '2 pins, 2 of 2' &&
+        entered === 'First, 2 of 3' &&
+        activated &&
+        afterPopup === 'Second, 3 of 3' &&
+        returned === badge &&
+        ungrouped &&
+        regrouped,
+      detail: { badge, entered, activated, afterPopup, returned, ungrouped, regrouped },
     };
   },
 );

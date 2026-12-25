@@ -21,7 +21,7 @@ to use this repository.
 | Text and fonts         | Labels, multi-line text, optional word wrapping, collisions, rotation, atlas eviction, font loading/fallback, platform shaping, bidi; `demo/labels.html`, `demo/fonts.html`                                                                                                                                |
 | Media                  | Sprites, anchor rotation, tinting, image/video bounds with placement rotation, runtime image/video URL changes, partial uploads and cleanup; `demo/icons.html`, `demo/media.html`                                                                                                                          |
 | HTML UI                | Optional controls (including labelled layer rows and a typed locate button), a multi-map switcher, scale, attribution, geolocation, feature detail and bounded accessible lists; `test/ui/`, `test/scene/map-switcher.test.ts`, `demo/ui.html`, `demo/detail.html`                                         |
-| Markers                | Leaflet-style `addMarker`/`addMarkers` GPU pins with hover/permanent tooltips, one click popup with auto-pan, custom icons/tint, per-marker overrides and opt-in per-pin dragging; `demo/markers.html`                                                                                                     |
+| Markers                | Leaflet-style `addMarker`/`addMarkers` GPU pins with hover/permanent tooltips, one click popup with auto-pan, custom icons/tint, per-marker overrides, opt-in per-pin dragging and clustered badges with a spider fan at the zoom limit; `demo/markers.html`                                               |
 | Plugins                | Plain setup functions, typed APIs, HTML access, abort/cleanup, render transforms, after-frame drawing, replaceable renderers and the built-in `gestureGuard`/`fullscreenMode`/`heatmap` plugins; plugin tests, consumer types, the `plugins` scenario and `demo/plugins-builtin.html`; [guide](plugins.md) |
 | Worker imports         | Compact columns/canonical line and polygon pools, owned metadata on the publishing thread, validation, copy/move, cancellation, bounded queue, crash/CSP fallback; import tests, `demo/import.html`, `demo/csp.html?csp=worker-none`                                                                       |
 | Distribution           | ESM/declaration/subpath/worker assets, archive audit and consumer types; `test/publish/`, `type-tests/`                                                                                                                                                                                                    |
@@ -420,6 +420,14 @@ block stayed centred on the anchor, every band picked its own label, and
 `layerLabels()` still reported the original text with the declared width. The
 complete browser suite was not rerun for this addition.
 
+The marker battery includes two checks for spiderfy. `MARKER-18` opens a
+two-pin badge at the zoom limit, checks both rendered pins and their individual
+popup targets, pans with a permanent tooltip and popup open, and verifies that
+the coordinates stay unchanged. `MARKER-19` opens a badge from the keyboard,
+checks that focus stays with the group through popup and fan dismissal, then
+hides a member and changes the zoom. Unit tests cover spacing in a 100-pin fan
+and a shifted sprite whose data position is outside the viewport.
+
 The recorded browser environment was headless Chromium on an Apple M5 Pro,
 using ANGLE Metal for WebGL and `apple metal-3` for WebGPU. Pixel comparisons
 against decoded source bitmaps and between backends found zero differences at
@@ -527,11 +535,14 @@ Canvas setup is still faster at 282 ms. One-second warm-pan outliers persist.
   permanent tooltip owns one element per marker). Strings render as text (UI-06)
   rather than Leaflet-style HTML; pass a `Node` for rich content. Dragging is
   opt-in per pin (`draggable`, `setDraggable`) and clustering collapses dense
-  pins into count badges (`setMarkerClustering`, MARKER-11); pins that share one
-  position stay one badge at the maximum zoom (no spiderfy). Keyboard access
-  uses one hidden focus stop inside the container and a ring cursor
-  (MARKER-15): hidden pins, `keyboard: false` pins and clustered members stay
-  out of the cycle, and only pins inside the container are reachable.
+  pins into count badges (`setMarkerClustering`, MARKER-11); a badge whose member
+  bounds cannot change the zoom fans its pins around it (MARKER-18), with screen
+  offsets only, so the underlying positions stay untouched. A fan near the
+  container edge can extend outside the view; the map is not auto-panned.
+  Keyboard access uses one hidden focus stop inside the container and a ring
+  cursor (MARKER-15): hidden pins, `keyboard: false` pins and clustered members
+  stay out of the cycle until a spider fan opens, and only pins inside the
+  container are reachable.
 - **Plugins:** the gesture guard blocks one-finger touch feature drags and touch
   double-tap zoom (a touch double-click reports `mouse`); with
   `touch-action: pan-y` a two-finger vertical drag can still scroll the page.

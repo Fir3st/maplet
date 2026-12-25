@@ -480,8 +480,15 @@ The current public construction, object lifetime and migration contract is in
   removes a pin from its badge's count, and a pin being dragged stays individual
   for the gesture, joining or leaving a group at `dragend`. Badges pick and emit
   feature events like any sprite, so raw `onFeature` listeners and
-  `query.rendered` can return their reserved ids. Pins that share one position
-  stay one badge at the maximum zoom (no spiderfy in this alpha).
+  `query.rendered` can return their reserved ids.
+- A badge click that cannot change the zoom — coincident pins or a reached zoom
+  limit — opens a spider fan (MARKER-18): every member keeps its data position
+  and receives a screen-space anchor offset around the badge centre. Up to eight
+  members form a circle; larger groups use a deterministic golden-angle
+  sunflower. The badge parks, fanned pins remain pickable and keyboard-reachable,
+  and their overlays follow the shifted sprite. Panning keeps the fan, while a
+  zoom change, background click, add/remove/hide/position or cluster change, or
+  drag start restores the badge; Escape does so while the pin cursor is focused.
 - Keyboard focus (MARKER-15): pins are GPU sprites without DOM nodes, so the
   controller installs one visually hidden focus stop inside the container
   (`data-maplet-pins`, `role="group"`, label `Map pins (n)`). Tab reaches and
