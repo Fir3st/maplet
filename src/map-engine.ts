@@ -1435,31 +1435,17 @@ function buildHandle(
     },
   };
 
-  const filterHits = (
-    hits: readonly {
-      record: import('./scene/store.ts').SlotRecord;
-      source: import('./scene/source.ts').SourceImpl;
-    }[],
-    options: { readonly sources?: readonly string[]; readonly namespace?: string },
-  ): typeof hits => {
-    let filtered = hits;
-    if (options.sources) {
-      const allowed = new Set(options.sources);
-      filtered = filtered.filter((hit) => allowed.has(hit.source.id));
-    }
-    if (options.namespace !== undefined) {
-      filtered = filtered.filter((hit) => hit.record.namespace === options.namespace);
-    }
-    return filtered;
-  };
-
   const query: QueryHandle = {
     at(position, options = {}) {
       scene.assertAlive('query.at');
       const tolerancePx = options.tolerancePx ?? 4;
       const toleranceWorld = tolerancePx / worldScale();
       const world = scene.crs.toWorld(scene.crs.normalize(position));
-      const hits = filterHits(queryDataAt(vectorSources(scene), world, toleranceWorld), options);
+      const nearest = queryDataAt(vectorSources(scene, options.sources), world, toleranceWorld);
+      const hits =
+        options.namespace === undefined
+          ? nearest
+          : nearest.filter((hit) => hit.record.namespace === options.namespace);
       const limit = options.limit ?? hits.length;
       return hits.slice(0, limit).map((hit) => hit.source.snapshotOf(hit.record));
     },
@@ -1472,19 +1458,18 @@ function buildHandle(
         });
       }
       const rect = boundsToWorldRect(scene.crs, bounds);
-      const hits = filterHits(
-        queryDataRect(vectorSources(scene), rect, options.relation ?? 'intersects'),
-        options,
-      );
       const offset = options.cursor?.offset ?? 0;
-      const limit = options.limit ?? 100;
-      const page = hits.slice(offset, offset + limit);
-      const nextOffset = offset + page.length;
-      const next: QueryCursor | null =
-        nextOffset < hits.length ? { offset: nextOffset, revision: scene.revision } : null;
+      const { hits, hasMore } = queryDataRect(
+        vectorSources(scene, options.sources),
+        rect,
+        options.relation ?? 'intersects',
+        offset,
+        options.limit ?? 100,
+        options.namespace,
+      );
       return {
-        items: page.map((hit) => hit.source.snapshotOf(hit.record)),
-        next,
+        items: hits.map((hit) => hit.source.snapshotOf(hit.record)),
+        next: hasMore ? { offset: offset + hits.length, revision: scene.revision } : null,
       };
     },
     async rendered(point, options = {}) {
@@ -1747,14 +1732,15 @@ function buildHandle(
             const bounds = view.getBounds();
             if (!bounds) return [];
             const rect = boundsToWorldRect(scene.crs, bounds);
-            const hitOptions: { sources?: readonly string[] } = {};
-            if (options.sources) hitOptions.sources = options.sources;
-            const hits = filterHits(
-              queryDataRect(vectorSources(scene), rect, 'intersects'),
-              hitOptions,
-            );
             const limit = Math.max(1, Math.min(50, options.limit ?? 10));
-            return hits.slice(0, limit).map((hit) => hit.source.snapshotOf(hit.record));
+            const { hits } = queryDataRect(
+              vectorSources(scene, options.sources),
+              rect,
+              'intersects',
+              0,
+              limit,
+            );
+            return hits.map((hit) => hit.source.snapshotOf(hit.record));
           },
         },
         selection: {
@@ -1953,9 +1939,11 @@ function rgbaHex(r: number, g: number, b: number): string {
   return `#${byte(r)}${byte(g)}${byte(b)}`;
 }
 
-function vectorSources(scene: Scene): SourceImpl[] {
+function vectorSources(scene: Scene, sources?: readonly string[]): SourceImpl[] {
   const out: SourceImpl[] = [];
+  const allowed = sources && new Set(sources);
   for (const id of scene.listSources()) {
+    if (allowed && !allowed.has(id)) continue;
     const source = scene.getSourceImpl(id);
     if (source) out.push(source);
   }

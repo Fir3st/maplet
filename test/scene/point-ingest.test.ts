@@ -5,6 +5,24 @@ import { crs, isMapletError, type Position } from '../../src/index.ts';
 import { GEOMETRY_KIND, prepareGeometry } from '../../src/geometry/geometry.ts';
 import { FeatureStore, SpatialIndex } from '../../src/scene/store.ts';
 
+test('point scans honor an early stop even inside a dense bucket', () => {
+  const store = new FeatureStore(crs.simple());
+  store.initializePoints(
+    {
+      kind: 'point',
+      positions: new Float64Array(20000),
+      ids: Array.from({ length: 10000 }, (_, i) => i),
+    },
+    () => -1,
+  );
+  const visited: number[] = [];
+  store.queryRect(-1, -1, 1, 1, (record) => {
+    visited.push(record.slot);
+    return visited.length < 2;
+  });
+  assert.deepEqual(visited, [0, 1]);
+});
+
 test('inline point ingest matches prepared geometry across CRS, wrapping and altitude', () => {
   for (const projection of [crs.webMercator(), crs.epsg4326(), crs.epsg3395(), crs.simple()]) {
     const store = new FeatureStore(projection);

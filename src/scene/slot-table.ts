@@ -1,11 +1,13 @@
 /** Page-backed canonical fields. Object views are materialized only on access. */
-import type { FeatureId } from '../api/types.ts';
+import { featureIdKey, type FeatureId } from '../api/types.ts';
 import type { GeometryKindCode, PreparedFeatureGeometry } from '../geometry/geometry.ts';
 import type { SlotRecord } from './store.ts';
+import type { WorldRect } from './query.ts';
 
 const PAGE_SIZE = 512;
 
 class SlotPage {
+  bounds: WorldRect | null = null;
   readonly live = new Uint8Array(PAGE_SIZE);
   readonly kinds = new Uint8Array(PAGE_SIZE);
   readonly generations = new Float64Array(PAGE_SIZE);
@@ -26,6 +28,26 @@ class SlotPage {
   constructor(positions: Float64Array = new Float64Array(PAGE_SIZE * 2)) {
     this.positions = positions;
   }
+
+  /** Only pages touched since the last bounds read need a row scan. */
+  boundsNow(): WorldRect {
+    if (this.bounds) return this.bounds;
+    let minX = Infinity,
+      minY = Infinity,
+      maxX = -Infinity,
+      maxY = -Infinity;
+    for (let row = 0; row < PAGE_SIZE; row++) {
+      if (!this.live[row]) continue;
+      const bbox = this.geometries[row]?.bbox;
+      const x = this.positions[row * 2]!;
+      const y = this.positions[row * 2 + 1]!;
+      minX = Math.min(minX, bbox?.[0] ?? x);
+      minY = Math.min(minY, bbox?.[1] ?? y);
+      maxX = Math.max(maxX, bbox?.[2] ?? x);
+      maxY = Math.max(maxY, bbox?.[3] ?? y);
+    }
+    return (this.bounds = { minX, minY, maxX, maxY });
+  }
 }
 
 class SlotView implements SlotRecord {
@@ -38,7 +60,8 @@ class SlotView implements SlotRecord {
     this.row = row;
   }
   get key(): string {
-    return this.page.keys[this.row]!;
+    // Imported columns need a compound key only for state, overrides or undo.
+    return (this.page.keys[this.row] ??= featureIdKey(this.id, this.namespace));
   }
   get id(): FeatureId {
     return this.page.ids[this.row]!;
@@ -62,12 +85,14 @@ class SlotView implements SlotRecord {
     return this.page.positions[this.row * 2]!;
   }
   set wx(value: number) {
+    this.page.bounds = null;
     this.page.positions[this.row * 2] = value;
   }
   get wy(): number {
     return this.page.positions[this.row * 2 + 1]!;
   }
   set wy(value: number) {
+    this.page.bounds = null;
     this.page.positions[this.row * 2 + 1] = value;
   }
   get alt(): number | undefined {
@@ -81,6 +106,7 @@ class SlotView implements SlotRecord {
     return this.page.geometries[this.row] ?? null;
   }
   set geometry(value: PreparedFeatureGeometry | null) {
+    this.page.bounds = null;
     this.page.geometries[this.row] = value;
   }
   get properties(): Readonly<Record<string, unknown>> {
@@ -114,7 +140,24 @@ export class SlotTable {
     const index = Math.floor(slot / PAGE_SIZE);
     while (this.pages.length <= index) this.pages.push(new SlotPage());
     this.lengthValue = Math.max(this.lengthValue, slot + 1);
-    return this.pages[index]!;
+    const page = this.pages[index]!;
+    page.bounds = null;
+    return page;
+  }
+
+  boundsNow(): Float64Array | null {
+    let minX = Infinity,
+      minY = Infinity,
+      maxX = -Infinity,
+      maxY = -Infinity;
+    for (const page of this.pages) {
+      const bounds = page.boundsNow();
+      minX = Math.min(minX, bounds.minX);
+      minY = Math.min(minY, bounds.minY);
+      maxX = Math.max(maxX, bounds.maxX);
+      maxY = Math.max(maxY, bounds.maxY);
+    }
+    return Number.isFinite(minX) ? Float64Array.of(minX, minY, maxX, maxY) : null;
   }
 
   get(slot: number): SlotRecord | undefined {
@@ -123,6 +166,27 @@ export class SlotTable {
     const row = slot % PAGE_SIZE;
     if (!page.live[row]) return undefined;
     return page.views[row] ?? (page.views[row] = new SlotView(slot, page, row));
+  }
+
+  /** A broad point query can read contiguous coordinates in stable slot order. */
+  pointSlots(rect: WorldRect, namespace: string | undefined): Uint32Array {
+    const slots = new Uint32Array(this.lengthValue);
+    let count = 0;
+    for (let i = 0; i < this.pages.length; i++) {
+      const page = this.pages[i]!;
+      const b = page.boundsNow();
+      if (b.maxX < rect.minX || b.maxY < rect.minY || b.minX > rect.maxX || b.minY > rect.maxY)
+        continue;
+      for (let row = 0; row < PAGE_SIZE; row++) {
+        if (!page.live[row]) continue;
+        const x = page.positions[row * 2]!;
+        const y = page.positions[row * 2 + 1]!;
+        if (x < rect.minX || x > rect.maxX || y < rect.minY || y > rect.maxY) continue;
+        if (namespace !== undefined && page.namespaces[row] !== namespace) continue;
+        slots[count++] = i * PAGE_SIZE + row;
+      }
+    }
+    return slots.subarray(0, count);
   }
 
   /** Reject off-rectangle points before allocating their object view. */
@@ -185,7 +249,7 @@ export class SlotTable {
   /** Direct column adoption avoids allocating a record per imported point. */
   setPoint(
     slot: number,
-    key: string,
+    key: string | undefined,
     id: FeatureId,
     wx: number,
     wy: number,
@@ -209,6 +273,7 @@ export class SlotTable {
 
   delete(slot: number): void {
     const page = this.pages[Math.floor(slot / PAGE_SIZE)]!;
+    page.bounds = null;
     const row = slot % PAGE_SIZE;
     page.live[row] = 0;
     page.ids[row] = undefined;

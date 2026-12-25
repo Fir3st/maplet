@@ -451,6 +451,41 @@ test('EVENT-03/06: source events carry revisions and only touch the origin sourc
   map.destroy();
 });
 
+test('area pages count only matching namespaces across sources and stop on an exact last page', async () => {
+  const { map } = await makeMap();
+  const first = map.data.vector({ id: 'a' });
+  const other = map.data.vector({ id: 'excluded' });
+  const last = map.data.vector({ id: 'b' });
+  const geometry = { type: 'point' as const, position: { lat: 50, lng: 14 } };
+  first.features.add([
+    { id: 1, namespace: 'other', geometry },
+    { id: 1, namespace: 'pins', geometry },
+  ]);
+  other.features.add({ id: 'ignored', namespace: 'pins', geometry });
+  last.features.add([
+    { id: '2', namespace: 'pins', geometry },
+    { id: 2, namespace: 'pins', geometry },
+    { id: 3, namespace: 'pins', geometry },
+    { id: 4, namespace: 'other', geometry },
+  ]);
+  const bounds = { southwest: { lat: 49, lng: 13 }, northeast: { lat: 51, lng: 15 } };
+  const options = { limit: 2, namespace: 'pins', sources: ['b', 'a', 'b'] };
+  const page = map.query.area(bounds, options);
+  assert.deepEqual(
+    page.items.map((item) => item.ref.id),
+    [1, '2'],
+  );
+  assert.ok(page.next);
+  assert.equal(page.next.offset, 2);
+  const end = map.query.area(bounds, { ...options, cursor: page.next });
+  assert.deepEqual(
+    end.items.map((item) => item.ref.id),
+    [2, 3],
+  );
+  assert.equal(end.next, null);
+  map.destroy();
+});
+
 test('QUERY-01/02/03/04/06/07/08: data queries, pagination, filters and identity', async () => {
   const { map } = await makeMap();
   const source = map.data.vector({ id: 'roads' });

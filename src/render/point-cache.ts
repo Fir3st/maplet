@@ -3,6 +3,7 @@ import type { FeatureId } from '../api/types.ts';
 import type { Scene } from '../scene/scene.ts';
 import type { SourceImpl } from '../scene/source.ts';
 import type { SlotRecord } from '../scene/store.ts';
+import type { WorldRect } from '../scene/query.ts';
 import type { LayerImpl, PointsLayerStyle, PointShape } from '../scene/layers.ts';
 import {
   compileFilter,
@@ -24,14 +25,22 @@ import {
 } from './frame-plan.ts';
 import { parseColor, type Rgba } from './color.ts';
 
-interface Rect {
-  minX: number;
-  minY: number;
-  maxX: number;
-  maxY: number;
-}
 const BLUE: Rgba = [0.23, 0.51, 0.96, 1];
 const TRANSPARENT: Rgba = [0, 0, 0, 0];
+
+function uniformAppearance(style: PointsLayerStyle): boolean {
+  return [
+    style.radiusPx,
+    style.color,
+    style.opacity,
+    style.shape,
+    style.strokeWidthPx,
+    style.strokeColor,
+  ].every(
+    (value) =>
+      value === null || typeof value !== 'object' || !('evaluate' in value) || value.constant,
+  );
+}
 
 function valueReader<T>(
   input: ExpressionInput<T> | undefined,
@@ -77,11 +86,11 @@ export class PointCache {
   private readonly pickGenerations: Float64Array;
   readonly data: Float32Array;
   private readonly slotToInstance: Int32Array;
-  private readonly zValues: Float64Array;
+  private readonly zValues: Float64Array | number;
   private readonly visible: Uint8Array;
   private readonly origin: { x: number; y: number };
   private readonly scale: number;
-  private readonly rect: Rect;
+  private readonly rect: WorldRect;
   private readonly zoom: number;
   private readonly layoutRevision: number;
   private readonly renderEpoch: number;
@@ -124,6 +133,56 @@ export class PointCache {
     this.strokeWidth = valueReader(style.strokeWidthPx, 0);
     this.strokeColor = colorReader(style.strokeColor, TRANSPARENT);
     this.zIndex = valueReader(style.zIndex, 0);
+    const commonZ =
+      layer.overrides.size === 0 && typeof style.zIndex !== 'object'
+        ? (style.zIndex ?? 0)
+        : undefined;
+    const candidates =
+      commonZ === undefined
+        ? this.sortedCandidates()
+        : source.store.pointSlots(this.rect, layer.namespace);
+    const count = candidates.length;
+    this.data = new Float32Array(count * POINT_STRIDE);
+    this.zValues = commonZ ?? new Float64Array(count);
+    this.visible = new Uint8Array(count);
+    this.pickIds = new Array<FeatureId>(count);
+    this.pickNamespaces = new Array<string | undefined>(count);
+    this.pickGenerations = new Float64Array(count);
+    this.entries = { length: count, get: (index) => this.pickEntry(index) };
+    // Zero denotes a nonresident slot, so a sparse rebuild needs no full fill.
+    this.slotToInstance = new Int32Array(source.store.slotCapacity);
+    const uniform =
+      commonZ !== undefined && !layer.filter && !scene.bindingsActive && uniformAppearance(style);
+    const appearance = uniform && count > 0 ? this.data.subarray(2, 14) : null;
+    for (let i = 0; i < count; i++) {
+      const candidate = candidates[i]!;
+      const record =
+        typeof candidate === 'number' ? source.store.getBySlot(candidate)! : candidate.record;
+      if (typeof candidate !== 'number' && typeof this.zValues !== 'number')
+        this.zValues[i] = candidate.z;
+      this.slotToInstance[record.slot] = i + 1;
+      this.pickIds[i] = record.id;
+      this.pickNamespaces[i] = record.namespace;
+      this.pickGenerations[i] = record.generation;
+      if (!appearance || i === 0) {
+        this.write(record, i);
+      } else {
+        // The first row goes through the normal style writer. Only its appearance
+        // and flags are shared; positions and pick indices remain per instance.
+        const at = i * POINT_STRIDE;
+        this.data[at] = (record.wx - this.origin.x) * this.scale;
+        this.data[at + 1] = (record.wy - this.origin.y) * this.scale;
+        this.data.set(appearance, at + 2);
+        this.data[at + 14] = i;
+        this.data[at + 15] = this.data[15]!;
+        this.visible[i] = 1;
+        this.visibleCount++;
+      }
+    }
+  }
+
+  private sortedCandidates() {
+    const { source, layer } = this;
     const candidates: { record: SlotRecord; z: number }[] = [];
     source.store.queryRect(
       this.rect.minX,
@@ -139,25 +198,7 @@ export class PointCache {
         candidates.push({ record, z: this.recordZ(record) });
       },
     );
-    candidates.sort((a, b) => a.z - b.z || a.record.slot - b.record.slot);
-    this.data = new Float32Array(candidates.length * POINT_STRIDE);
-    this.zValues = new Float64Array(candidates.length);
-    this.visible = new Uint8Array(candidates.length);
-    this.pickIds = new Array<FeatureId>(candidates.length);
-    this.pickNamespaces = new Array<string | undefined>(candidates.length);
-    this.pickGenerations = new Float64Array(candidates.length);
-    this.entries = { length: candidates.length, get: (index) => this.pickEntry(index) };
-    this.slotToInstance = new Int32Array(source.store.slotCapacity);
-    this.slotToInstance.fill(-1);
-    for (let i = 0; i < candidates.length; i++) {
-      const { record, z } = candidates[i]!;
-      this.slotToInstance[record.slot] = i;
-      this.zValues[i] = z;
-      this.pickIds[i] = record.id;
-      this.pickNamespaces[i] = record.namespace;
-      this.pickGenerations[i] = record.generation;
-      this.write(record, i);
-    }
+    return candidates.sort((a, b) => a.z - b.z || a.record.slot - b.record.slot);
   }
 
   /** Snapshot identity columns, never a live/recyclable SlotView, back each pick. */
@@ -187,7 +228,7 @@ export class PointCache {
 
   private override(record: SlotRecord) {
     if (this.layer.overrides.size === 0) return undefined;
-    return this.layer.overrides.get(this.layer.overrideKey(this.source.refOf(record)));
+    return this.layer.overrides.get(record.key);
   }
 
   private recordZ(record: SlotRecord): number {
@@ -275,7 +316,7 @@ export class PointCache {
     const changed: number[] = [];
     for (const slot of slots) {
       const record = this.source.store.getBySlot(slot);
-      const instance = this.slotToInstance[slot] ?? -1;
+      const instance = (this.slotToInstance[slot] ?? 0) - 1;
       if (instance < 0) {
         if (
           record &&
@@ -291,7 +332,8 @@ export class PointCache {
         (record.id !== ref.id ||
           record.namespace !== ref.namespace ||
           record.generation !== ref.generation ||
-          this.recordZ(record) !== this.zValues[instance])
+          this.recordZ(record) !==
+            (typeof this.zValues === 'number' ? this.zValues : this.zValues[instance]))
       )
         return false;
       changed.push(instance);

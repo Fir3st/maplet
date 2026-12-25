@@ -116,6 +116,47 @@ test('retained empty point plans rebuild after bulk initialization, then retain 
   }
 });
 
+test('equal-z points keep slot order, pick identities and independent appearance after bulk packing', () => {
+  const f = fixture(4);
+  f.layer.filter = null;
+  f.layer.style = {
+    zIndex: 7,
+    radiusPx: 8,
+    color: '#ff0000',
+    opacity: 0.5,
+    strokeWidthPx: 2,
+    strokeColor: 'blue',
+  };
+  f.source.features.update(0, { geometry: { type: 'point', position: { lat: 50, lng: 14.2 } } });
+  f.source.features.remove(2);
+  const initial = f.plan();
+  const rows = visibleRows(initial);
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    [0, 1, 3],
+  );
+  assert.deepEqual(rows[2]!.values.slice(2, 14), [8, 8, 1, 0, 0, 0.5, 0, 0, 1, 1, 0, 2]);
+  assert.notEqual(rows[0]!.values[0], rows[2]!.values[0]);
+  f.layer.setOverride(f.source.features.ref(1), { visible: false });
+  f.scene.publishStateChange(true);
+  const edited = f.plan();
+  assert.equal(batch(edited).data, batch(initial).data);
+  assert.equal(edited.stats.instances, 2);
+  assert.deepEqual(
+    visibleRows(edited).map((row) => row.id),
+    [0, 3],
+  );
+  f.layer.clearOverride(f.source.features.ref(1));
+  f.layer.style = { strokeWidthPx: expr.when(expr.state('selected'), 5, 1) };
+  f.layer.touch();
+  f.scene.selection.add([f.source.features.ref(3)]);
+  assert.deepEqual(
+    visibleRows(f.plan()).map((row) => row.values[13]),
+    [1, 1, 5],
+  );
+  f.scene.destroy();
+});
+
 test('retained points: pan and one-record edits never revisit the resident collection', () => {
   const f = fixture(50000);
   let evaluations = 0;

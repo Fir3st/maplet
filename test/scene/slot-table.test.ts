@@ -2,6 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SlotTable } from '../../src/scene/slot-table.ts';
 
+test('page bounds follow moves, empty pages and restored rows across the page boundary', () => {
+  const table = new SlotTable();
+  table.setPoint(511, 'a', 'a', -10, 4, undefined, {});
+  table.setPoint(512, 'b', 'b', 20, -8, undefined, {});
+  const original = table.snapshot(512)!;
+  assert.deepEqual(table.boundsNow(), Float64Array.of(-10, -8, 20, 4));
+  table.get(511)!.wx = 30;
+  table.get(512)!.wy = 12;
+  assert.deepEqual(table.boundsNow(), Float64Array.of(20, 4, 30, 12));
+  table.delete(512);
+  assert.deepEqual(table.boundsNow(), Float64Array.of(30, 4, 30, 4));
+  table.set(512, original);
+  assert.deepEqual(table.boundsNow(), Float64Array.of(20, -8, 30, 4));
+  table.delete(511);
+  table.delete(512);
+  assert.equal(table.boundsNow(), null);
+});
+
 test('canonical pages preserve row values and altitude presence across page boundaries', () => {
   const table = new SlotTable();
   for (let i = 0; i < 1600; i++) {

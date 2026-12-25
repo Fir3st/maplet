@@ -375,29 +375,53 @@ export function queryDataRect(
   sources: readonly SourceImpl[],
   rect: WorldRect,
   relation: AreaRelation,
-): DataHit[] {
+  offset: number,
+  limit: number,
+  namespace?: string,
+): { hits: DataHit[]; hasMore: boolean } {
   const hits: DataHit[] = [];
+  // Keep Array.slice semantics for nonstandard offsets and limits, including
+  // negative indices relative to the end of the result set.
+  const paged = Number.isSafeInteger(offset) && offset >= 0 && limit >= 0;
+  let skip = paged ? offset : 0;
+  const take = paged ? Math.floor(limit) : Infinity;
+  let hasMore = false;
   for (const source of sources) {
     source.store.queryRect(rect.minX, rect.minY, rect.maxX, rect.maxY, (record) => {
-      const bbox = record.geometry
-        ? record.geometry.bbox
-        : [record.wx, record.wy, record.wx, record.wy];
-      if (
-        bbox[2]! < rect.minX ||
-        bbox[0]! > rect.maxX ||
-        bbox[3]! < rect.minY ||
-        bbox[1]! > rect.maxY
-      ) {
-        return;
+      if (namespace !== undefined && record.namespace !== namespace) return;
+      // The store already tested inline point coordinates exactly.
+      if (record.geometry) {
+        const bbox = record.geometry.bbox;
+        if (
+          bbox[2]! < rect.minX ||
+          bbox[0]! > rect.maxX ||
+          bbox[3]! < rect.minY ||
+          bbox[1]! > rect.maxY
+        )
+          return;
+        const matched =
+          relation === 'contains'
+            ? rectContainsPayload(rect, record)
+            : rectIntersectsPayload(rect, record);
+        if (!matched) return;
       }
-      const matched =
-        relation === 'contains'
-          ? rectContainsPayload(rect, record)
-          : rectIntersectsPayload(rect, record);
-      if (matched) hits.push({ record, source });
+      if (skip > 0) {
+        skip--;
+      } else if (hits.length < take) {
+        hits.push({ record, source });
+      } else {
+        // One matching row beyond the page is enough to issue a cursor.
+        hasMore = true;
+        return false;
+      }
     });
+    if (hasMore) break;
   }
-  return hits;
+  if (!paged) {
+    const page = hits.slice(offset, offset + limit);
+    return { hits: page, hasMore: offset + page.length < hits.length };
+  }
+  return { hits, hasMore };
 }
 
 /** Geo bounds → world rect for query input. */

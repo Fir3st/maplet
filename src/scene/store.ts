@@ -17,6 +17,7 @@ import type { FeatureId, Position } from '../api/types.ts';
 import { featureIdKey } from '../api/types.ts';
 import { ChangeJournal } from './change-journal.ts';
 import { SlotTable } from './slot-table.ts';
+import type { WorldRect } from './query.ts';
 import { nativeProjectionCode, projectColumns, type Crs } from '../math/crs.ts';
 import type { ColumnarPointBatch } from '../io/columnar.ts';
 import type { PreparedPartsImport } from '../io/parts.ts';
@@ -172,30 +173,43 @@ export class SpatialIndex {
     this.add(slot, bbox);
   }
 
+  queryRange(rect: WorldRect) {
+    const { x0, y0, x1, y1 } = this.clampRange(rect.minX, rect.minY, rect.maxX, rect.maxY);
+    const scan = (x1 - x0 + 1) * (y1 - y0 + 1) * 4 >= this.cells.size;
+    return { x0, y0, x1, y1, scan };
+  }
+
   /** Visits candidate slots whose cells intersect the world-space rectangle. */
   queryRect(
     minX: number,
     minY: number,
     maxX: number,
     maxY: number,
-    visit: (slot: number) => void,
+    visit: (slot: number) => unknown,
+    pointOnly = false,
   ): void {
-    const { x0, y0, x1, y1 } = this.clampRange(minX, minY, maxX, maxY);
-    const cellsInRange = (x1 - x0 + 1) * (y1 - y0 + 1);
-    if (cellsInRange * 4 >= this.cells.size) {
-      for (const bucket of this.cells.values()) {
-        for (const slot of bucket) visit(slot);
+    const { x0, y0, x1, y1, scan } = this.queryRange({ minX, minY, maxX, maxY });
+    if (scan) {
+      for (const [key, bucket] of this.cells) {
+        // A multi-cell feature can first appear in an adjacent bucket. Keep
+        // that order for pagination; single-cell points need no such visit.
+        if (pointOnly) {
+          const x = key % this.n;
+          const y = Math.floor(key / this.n);
+          if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+        }
+        for (const slot of bucket) if (visit(slot) === false) return;
       }
     } else {
       for (let cy = y0; cy <= y1; cy++) {
         for (let cx = x0; cx <= x1; cx++) {
           const bucket = this.cells.get(cy * this.n + cx);
           if (!bucket) continue;
-          for (const slot of bucket) visit(slot);
+          for (const slot of bucket) if (visit(slot) === false) return;
         }
       }
     }
-    for (const slot of this.oversized) visit(slot);
+    for (const slot of this.oversized) if (visit(slot) === false) return;
   }
 
   statistics(): { buckets: number; entries: number; oversized: number } {
@@ -209,7 +223,9 @@ export class FeatureStore {
   readonly changes = new ChangeJournal<number>();
   private complexCount = 0;
   /** Identity rows survive deletion; physical slots may be recycled independently. */
-  private identities = new Map<string, number>();
+  // Map keys already distinguish strings from numbers. Keep the namespace separate
+  // so importing a point column doesn't build and hash a second string per ID.
+  private identities = new Map<string, Map<FeatureId, number>>();
   private identitySlots: number[] = [];
   private identityGenerations: number[] = [];
   private slots = new SlotTable();
@@ -272,12 +288,11 @@ export class FeatureStore {
     if (!this.pristine) fail('invalid-state', 'point initialization requires a pristine store');
     const count = batch.positions.length / 2;
     const ids: FeatureId[] = new Array<FeatureId>(count);
-    const byKey = new Map<string, number>();
+    const byId = new Map<FeatureId, number>();
     for (let slot = 0; slot < count; slot++) {
       const id = batch.ids?.[slot] ?? nextId();
-      const key = featureIdKey(id);
-      byKey.set(key, slot);
-      if (byKey.size !== slot + 1)
+      byId.set(id, slot);
+      if (byId.size !== slot + 1)
         fail('duplicate-id', `columnar import: duplicate id in input: ${String(id)}`, { id });
       ids[slot] = id;
     }
@@ -293,8 +308,7 @@ export class FeatureStore {
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
-    // Iterate resolved keys so their strings are not constructed twice.
-    for (const [key, slot] of byKey) {
+    for (let slot = 0; slot < count; slot++) {
       if (signal?.aborted) fail('aborted', 'operation aborted', {});
       const x = batch.positions[slot * 2]!;
       const y = batch.positions[slot * 2 + 1]!;
@@ -319,7 +333,7 @@ export class FeatureStore {
       }
       slots.setPoint(
         slot,
-        key,
+        undefined,
         ids[slot]!,
         wx,
         wy,
@@ -337,7 +351,7 @@ export class FeatureStore {
     const previousSlots = this.slots;
     const previousIndex = this.index;
     this.slots = slots;
-    this.identities = byKey;
+    if (count > 0) this.identities.set('', byId);
     this.identitySlots = identitySlots;
     this.identityGenerations = generations;
     this.index = index;
@@ -362,10 +376,6 @@ export class FeatureStore {
         this.changes.invalidate();
       },
     };
-  }
-
-  keyOf(id: FeatureId, namespace?: string): string {
-    return featureIdKey(id, namespace);
   }
 
   /** Compile complex imports off-store and publish all canonical pages together. */
@@ -414,16 +424,16 @@ export class FeatureStore {
   }
 
   has(id: FeatureId, namespace?: string): boolean {
-    return this.liveSlot(this.keyOf(id, namespace)) !== undefined;
+    return this.liveSlot(id, namespace) !== undefined;
   }
 
   get(id: FeatureId, namespace?: string): SlotRecord | undefined {
-    const slot = this.liveSlot(this.keyOf(id, namespace));
+    const slot = this.liveSlot(id, namespace);
     return slot === undefined ? undefined : this.slots.get(slot);
   }
 
-  private liveSlot(key: string): number | undefined {
-    const identity = this.identities.get(key);
+  private liveSlot(id: FeatureId, namespace?: string): number | undefined {
+    const identity = this.identities.get(namespace ?? '')?.get(id);
     if (identity === undefined) return undefined;
     const slot = this.identitySlots[identity]!;
     return slot < 0 ? undefined : slot;
@@ -503,8 +513,13 @@ export class FeatureStore {
     geometry: RecordGeometry,
     upsert: boolean,
   ): AddRecordResult {
-    const key = this.keyOf(input.id, input.namespace);
-    let identity = this.identities.get(key);
+    const namespace = input.namespace ?? '';
+    let byId = this.identities.get(namespace);
+    if (!byId) {
+      byId = new Map();
+      this.identities.set(namespace, byId);
+    }
+    let identity = byId.get(input.id);
     const previousSlot = identity === undefined ? -1 : this.identitySlots[identity]!;
     const existingSlot = previousSlot < 0 ? undefined : previousSlot;
     if (existingSlot !== undefined && !upsert) {
@@ -515,7 +530,7 @@ export class FeatureStore {
     }
     if (identity === undefined) {
       identity = this.identityGenerations.length;
-      this.identities.set(key, identity);
+      byId.set(input.id, identity);
       this.identityGenerations.push(0);
       this.identitySlots.push(-1);
     }
@@ -532,7 +547,7 @@ export class FeatureStore {
     const slot = existingSlot ?? this.freeSlots.pop() ?? this.slots.length;
     const record: SlotRecord = {
       slot,
-      key,
+      key: featureIdKey(input.id, input.namespace),
       id: input.id,
       namespace: input.namespace,
       generation,
@@ -562,7 +577,7 @@ export class FeatureStore {
     this.slots.set(record.slot, record);
     if (record.geometry) this.complexCount++;
     this.changes.note(record.slot);
-    this.identitySlots[this.identities.get(record.key)!] = record.slot;
+    this.identitySlots[this.identities.get(record.namespace ?? '')!.get(record.id)!] = record.slot;
     this.index.add(record.slot, recordBBox(record));
     this.liveCount++;
     this.boundsDirty = true;
@@ -580,15 +595,15 @@ export class FeatureStore {
     if (previous.geometry) this.complexCount++;
     this.changes.note(previous.slot);
     this.slots.set(previous.slot, previous);
-    this.identitySlots[this.identities.get(previous.key)!] = previous.slot;
+    this.identitySlots[this.identities.get(previous.namespace ?? '')!.get(previous.id)!] =
+      previous.slot;
     this.index.add(previous.slot, recordBBox(previous));
     this.boundsDirty = true;
   }
 
   /** Removes a record and returns it (for undo logs and change sets). */
   removeRecord(id: FeatureId, namespace?: string): SlotRecord | null {
-    const key = this.keyOf(id, namespace);
-    const identity = this.identities.get(key);
+    const identity = this.identities.get(namespace ?? '')?.get(id);
     const slot = identity === undefined ? -1 : this.identitySlots[identity]!;
     if (slot < 0) return null;
     const record = this.slots.snapshot(slot);
@@ -660,22 +675,23 @@ export class FeatureStore {
   }
 
   boundsNow(): Float64Array | null {
-    if (this.bounds && !this.boundsDirty) return this.bounds;
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const record of this.slots) {
-      if (!record) continue;
-      const bbox = recordBBox(record);
-      if (bbox[0]! < minX) minX = bbox[0]!;
-      if (bbox[1]! < minY) minY = bbox[1]!;
-      if (bbox[2]! > maxX) maxX = bbox[2]!;
-      if (bbox[3]! > maxY) maxY = bbox[3]!;
+    if (this.boundsDirty) {
+      this.bounds = this.slots.boundsNow();
+      this.boundsDirty = false;
     }
-    this.bounds = Number.isFinite(minX) ? Float64Array.of(minX, minY, maxX, maxY) : null;
-    this.boundsDirty = false;
     return this.bounds;
+  }
+
+  /** Painter order for point-only layers with a common zIndex. */
+  pointSlots(rect: WorldRect, namespace: string | undefined): Uint32Array | number[] {
+    if (this.index.queryRange(rect).scan && this.slots.length <= this.liveCount * 4) {
+      return this.slots.pointSlots(rect, namespace);
+    }
+    const slots: number[] = [];
+    this.queryRect(rect.minX, rect.minY, rect.maxX, rect.maxY, (record) => {
+      if (namespace === undefined || record.namespace === namespace) slots.push(record.slot);
+    });
+    return slots.sort((a, b) => a - b);
   }
 
   forEachLive(visit: (record: SlotRecord) => void): void {
@@ -684,14 +700,28 @@ export class FeatureStore {
     }
   }
 
-  /** Visits each live record at most once for the given world rectangle. */
+  /** Visits each live record at most once. Return false to end the scan. */
   queryRect(
     minX: number,
     minY: number,
     maxX: number,
     maxY: number,
-    visit: (record: SlotRecord) => void,
+    visit: (record: SlotRecord) => unknown,
   ): void {
+    if (this.pointOnly) {
+      this.index.queryRect(
+        minX,
+        minY,
+        maxX,
+        maxY,
+        (slot) => {
+          const record = this.slots.getInRect(slot, minX, minY, maxX, maxY);
+          if (record) return visit(record);
+        },
+        true,
+      );
+      return;
+    }
     if (this.visitStamp.length < this.slots.length) {
       const next = new Uint32Array(this.slots.length * 2 + 64);
       next.set(this.visitStamp);
@@ -708,7 +738,7 @@ export class FeatureStore {
       if (stamp[slot] === epoch) return;
       stamp[slot] = epoch;
       const record = this.slots.getInRect(slot, minX, minY, maxX, maxY);
-      if (record) visit(record);
+      if (record) return visit(record);
     });
   }
 
